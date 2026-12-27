@@ -43,17 +43,38 @@ HISTORIC = re.compile(r'^(?!.*scenic).*(herit|histor)|blues|duncan hines|country
 # Freeways, a city strip, and back country byways, which are often 4x4 tracks.
 SKIP = re.compile(r'interstate|bypass|suncoast|las vegas strip|chicago skyway|back ?country|proposed', re.I)
 
-# Tennessee: name, road as signed, points along it.
+# Tennessee: name, roads (number, or part of a street name), points along them.
+# The byways follow TDOT's driving directions (tnscenicbyways.com); the rest are rural
+# scenic highways listed in Tenn. Code 54-17-114.
+SMOKY, RIVER, WALTON, OCOEE = ('Great Smoky Mountains Byway', 'Tennessee River Trail Scenic Byway',
+                               'Walton Road Scenic Byway', 'Ocoee Scenic Byway')
 TENNESSEE = [
-    ('US 41 Tennessee River Gorge', 'US 41', [(35.0137, -85.3722), (35.0100, -85.4650), (35.0560, -85.6200)]),
-    ('US 321 Maryville to Townsend', 'US 321', [(35.7420, -83.9300), (35.6780, -83.7560)]),
-    ('Wears Valley Road', 'US 321', [(35.6790, -83.7480), (35.7130, -83.6500), (35.7880, -83.5620)]),
-    ('US 321 Gatlinburg to Cosby', 'US 321', [(35.7250, -83.4900), (35.7820, -83.2500)]),
-    ('SR 70 to Kyles Ford', 'SR 70', [(36.4100, -82.9900), (36.5660, -83.0420)]),
-    ('Pittman Center Road', 'SR 416', [(35.8730, -83.5100), (35.7490, -83.3900)]),
-    ('SR 95 Fort Loudoun Dam', 'SR 95', [(35.7900, -84.2500), (35.6700, -84.1200)]),
-    ('Walton Road Scenic Byway', 'US 70N', [(36.2520, -85.9500), (36.1628, -85.5016), (36.1480, -85.2680), (35.9490, -85.0270)]),
-    ('Walton Road Scenic Byway', 'US 70', [(35.9490, -85.0270), (35.8660, -84.6840)]),
+    (RIVER, ['641', '69'], [(36.0560, -88.0990), (35.6500, -88.1270), (35.5850, -88.1200)]),  # TN 69, signed US 641
+    (RIVER, ['202', '69', 'Saltillo Road', 'Saint Paul Loop', 'Coffee Landing Road', '64'],
+     [(35.4000, -88.1900), (35.3810, -88.2120), (35.2240, -88.3100), (35.2250, -88.2500)]),
+    (WALTON, ['70N', '70'], [(36.2520, -85.9500), (36.1628, -85.5016), (36.1480, -85.2680), (35.9490, -85.0270)]),
+    (WALTON, ['70'], [(35.9490, -85.0270), (35.8660, -84.6840), (35.8740, -84.5250)]),
+    (OCOEE, ['64', '40'], [(35.0960, -84.6500), (35.0700, -84.4600), (35.0250, -84.4000)]),
+    (OCOEE, ['77', 'Oswald'], [(35.0990, -84.6370), (35.1480, -84.6080)]),
+    ('US 41 Tennessee River Gorge', ['41'], [(35.0137, -85.3722), (35.0100, -85.4650), (35.0560, -85.6200)]),
+    ('US 321 Maryville to Townsend', ['321'], [(35.7420, -83.9300), (35.6780, -83.7560)]),
+    ('Wears Valley Road', ['321'], [(35.6790, -83.7480), (35.7130, -83.6500), (35.7880, -83.5620)]),
+    ('SR 70 to Kyles Ford', ['70'], [(36.4100, -82.9900), (36.5660, -83.0420)]),
+    ('Pittman Center Road', ['416'], [(35.8730, -83.5100), (35.7490, -83.3900)]),
+    ('SR 95 Fort Loudoun Dam', ['95'], [(35.7900, -84.2500), (35.6700, -84.1200)]),
+]
+# Long stretches of a numbered road: byway, OpenStreetMap relation, west, south, east, north.
+TENNESSEE_ROADS = [
+    (SMOKY, 2302544, -84.280, 35.6, -83.970, 35.9),    # US 321, I-75 to Maryville
+    # Left out: US 411/441 from Maryville through Sevierville and Pigeon Forge to Gatlinburg, a built-up
+    # strip. Its points made the plain fastest road win over the Foothills Parkway.
+    (SMOKY, 2302544, -83.515, 35.7, -82.220, 36.4),    # US 321, Gatlinburg to Elizabethton
+    (RIVER, 1562702, -87.90, 35.172, -87.65, 36.318),  # TN 13, Collinwood to Erin
+    (RIVER, 1564440, -87.840, 36.2, -87.695, 36.6),    # TN 49, Erin to Dover
+    (RIVER, 1629635, -88.320, 36.2, -87.840, 36.6),    # US 79, Dover to Paris
+    (RIVER, 1566219, -88.35, 36.0, -88.00, 36.4),      # TN 69A, Paris to Big Sandy and Camden
+    (RIVER, 1568913, -88.25, 35.3, -88.00, 35.590),    # TN 202, to TN 69
+    (RIVER, 1568914, -88.25, 35.1, -87.70, 35.3),      # TN 203, Savannah to TN 13
 ]
 
 
@@ -109,28 +130,64 @@ def osm(q):
         c = row.split('\t')
         if len(c) < 5 or '/node/' in c[0]:
             continue
-        lines = [[tuple(map(float, p.split())) for p in m.split(',')] for m in re.findall(r'LINESTRING\s*\(([^()]*)\)', c[4])]
-        out.append([c[0], c[1].strip('"'), c[2].strip('"'), c[3].strip('"'), [l for l in lines if len(l) > 1]])
+        out.append([c[0], c[1].strip('"'), c[2].strip('"'), c[3].strip('"'), wkt(c[4])])
     return out
 
 
 def tennessee():
     out = []
-    for name, road, pts in TENNESSEE:
+    for name, roads, pts in TENNESSEE:
         body = {'locations': [{'lat': a, 'lon': o, 'type': 'break' if i in (0, len(pts) - 1) else 'through'} for i, (a, o) in enumerate(pts)],
                 'costing': 'auto', 'costing_options': {'auto': {'use_highways': 0.3}}}
         trip = json.loads(http('https://valhalla1.openstreetmap.de/route', json.dumps(body).encode(), {'Content-Type': 'application/json'}))['trip']
-        keep, km = [], 0
+        keep, km, off = [], 0, defaultdict(float)
+        # "US 321", "TN 13", "SR 70" -> the number; a name counts as part of the street's name
+        on = re.compile('|'.join(rf'(US|SR|TN|FR|FS|NF)[ -]*(Hwy )?{r}(?![0-9A-Z])' if r[0].isdigit() else re.escape(r) for r in roads))
         for leg in trip['legs']:
             shape = decode6(leg['shape'])
             for m in leg['maneuvers']:  # only what is really on the road
-                if any(road == n for s in m.get('street_names', []) + m.get('begin_street_names', []) for n in re.split(r'[/;]\s*', s)):
+                names = ' / '.join(m.get('street_names', []) + m.get('begin_street_names', []))
+                if on.search(names):
                     keep.append(shape[m['begin_shape_index']:m['end_shape_index'] + 1])
                     km += m['length']
-        print(f"  {name}: {km:.1f} of {trip['summary']['length']:.1f} km is on {road}")
+                else:
+                    off[names] += m['length']
+        print(f"  {name}: {km:.1f} of {trip['summary']['length']:.1f} km is on {'/'.join(roads)}", dict(sorted(((n, round(v, 1)) for n, v in off.items() if v > 0.7), key=lambda x: -x[1])))
         out.append([name, keep])
         time.sleep(1.2)
     return out
+
+
+def tennessee_roads():
+    ids = ' '.join(f'osmrel:{i}' for i in sorted({r[1] for r in TENNESSEE_ROADS}))
+    text = http('https://qlever.dev/api/osm-planet', urllib.parse.urlencode({'query': f"""PREFIX osmrel: <https://www.openstreetmap.org/relation/>
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+SELECT ?r ?g WHERE {{ VALUES ?r {{ {ids} }} ?r geo:hasGeometry/geo:asWKT ?g }}"""}).encode(), {'Accept': 'text/tab-separated-values'})
+    shapes = {}
+    for row in text.split('\n')[1:]:
+        if '\t' in row:
+            shapes[int(re.search(r'relation/(\d+)', row)[1])] = wkt(row)
+    out = []
+    for name, rid, w, s, e, n in TENNESSEE_ROADS:
+        keep = []
+        for l in shapes[rid]:
+            cur = []
+            for p in l:
+                if w <= p[0] <= e and s <= p[1] <= n:
+                    cur.append(p)
+                else:
+                    keep.append(cur)
+                    cur = []
+            keep.append(cur)
+        keep = [k for k in keep if len(k) > 1]
+        print(f'  {name}: relation {rid}, {sum(map(length, keep)) / 1000:.0f} km (both directions where divided)')
+        out.append([name, keep])
+    return out
+
+
+def wkt(g):
+    lines = [[tuple(map(float, p.split())) for p in m.split(',')] for m in re.findall(r'LINESTRING\s*\(([^()]*)\)', g)]
+    return [l for l in lines if len(l) > 1]
 
 
 def decode6(s):
@@ -291,7 +348,7 @@ def main():
     write('data/byways-states.json', source='; '.join(c for _, _, c in STATES.values()), byways=build(groups, seen))
 
     groups = defaultdict(list)
-    for name, lines in cached('tennessee.json', tennessee):
+    for name, lines in cached('tennessee_roads.json', tennessee_roads) + cached('tennessee.json', tennessee):
         groups['Tennessee', name] += [[tuple(p) for p in l] for l in lines if len(l) > 1]
     done = set()
     for q in QUERIES:

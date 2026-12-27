@@ -1450,6 +1450,9 @@
     c.o.tollKm = tollKm;
   }
 
+  // Road types of a route: the backup router sends them along, the usual one is asked.
+  const roadsOf = (mode, o, signal) => (o.roads ? Promise.resolve(o.roads) : S.roadClasses(mode, o.coords, { signal }));
+
   // Unpaved roads and tolls to keep off (driving only).
   const avoiding = p => (p.mode === 'driving' ? { unpaved: !!p.noUnpaved, tolls: !!p.noTolls } : {});
   // Route within those limits. If an end can only be reached on gravel, gravel is allowed.
@@ -1829,14 +1832,14 @@
       const prelim = cands.map(c => ({ c, v: Roads.scoreDrive(c, { style, fastDur, budget: p.budget, round, areas, overlooks, byways, avoid: avoiding(p) }, greenIndex).value }))
         .sort((x, y) => y.v - x.v).slice(0, 5);
       await Promise.all([
-        ...prelim.map(({ c }) => S.roadClasses(mode, c.o.coords, { signal })
+        ...prelim.map(({ c }) => roadsOf(mode, c.o, signal)
           .then(k => learnRoads(c, k))
           .catch(e => { if (signal.aborted) throw e; })),
-        waitGreen(GREEN_WAIT - (Date.now() - t0)),
+        waitGreen(Math.max(4000, GREEN_WAIT - (Date.now() - t0))), // the backup router can leave it no time otherwise
       ]);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     } else if (fastest) {
-      try { learnRoads(cands[0], await S.roadClasses(mode, fastest.coords, { signal })); } catch (e) { if (signal.aborted) throw e; }
+      try { learnRoads(cands[0], await roadsOf(mode, fastest, signal)); } catch (e) { if (signal.aborted) throw e; }
     }
 
     const ctx = { style, fastDur, budget: p.budget, round, areas, overlooks, byways, avoid: avoiding(p) };
@@ -1844,6 +1847,9 @@
     const options = driveOptions(cands, ctx, pick.c);
     if (style && !round && pick.c.label === 'fastest' && pick.c.stats.hwKm > 1 && slack > 0) {
       warnings.push(['info', 'The smaller-road routes didn’t fit your time, so this uses the highway. Allow more time for a quieter drive.']);
+    }
+    if (pick.c.o.source === 'brouter') {
+      warnings.push(['info', 'The usual scenic router isn’t answering, so a backup planned this drive. Its directions don’t give road names.']);
     }
     const direct = fastest ? Roads.combine([{ o: fastest }]) : { duration: 0, distance: 0, geometry: { type: 'LineString', coordinates: [[start.lon, start.lat]] }, legs: [] };
     progress(92, 'Naming the parks along the way…');
@@ -2289,7 +2295,7 @@
         st.hasGreen ? `🌲 ${Math.round(st.greenPct * 100)}% green` : '',
         st.overlooks && st.overlooks.length ? `⛰ ${st.overlooks.length} overlook${st.overlooks.length > 1 ? 's' : ''}` : '',
         // Only say "no highways" when the road types are known, not guessed.
-        st.hwKm < 0.3 ? (st.classesKnown || c.o.source === 'valhalla' ? 'no highways' : '') : `${fmtDist(st.hwKm * 1000)} highway`,
+        st.hwKm < 0.3 ? (st.classesKnown || c.o.source !== 'osrm' ? 'no highways' : '') : `${fmtDist(st.hwKm * 1000)} highway`,
         extra > 60 ? `+${fmtDur(extra)}` : '',
       ].filter(Boolean).join(' · ');
       return `<button type="button" class="ropt${sel ? ' selected' : ''}" data-i="${i}" aria-pressed="${sel}">

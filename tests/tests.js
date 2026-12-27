@@ -224,6 +224,46 @@
   }
   test('byways file: the recorded ordinary route is not on one', () => ok(new R.BywayIndex(file.byways, box).along(quiet).length === 0));
 
+  // --- the backup router ---
+  const reply = coords => ({ features: [{
+    geometry: { coordinates: coords.map(c => [...c, 100]) },
+    properties: {
+      'total-time': '1200',
+      messages: [['Longitude', 'Latitude', 'Distance', 'WayTags'],
+        ['0', '0', '5000', 'highway=motorway toll=yes'], ['0', '0', '5000', 'highway=secondary surface=asphalt'],
+        ['0', '0', '8000', 'highway=unclassified surface=gravel'], ['0', '0', '2000', 'highway=primary_link']],
+      voicehints: [[10, 5, 0, 500, 90], [12, 1, 0, 500, 0], [30, 13, 2, 500, 0]],
+    },
+  }] });
+  const ll = ([lon, lat]) => ({ lon, lat });
+  const track = Array.from({ length: 41 }, (_, k) => at(k * 500, 0));
+  test('backup: the request carries the limits', () => {
+    const u = decodeURIComponent(BRouter.url('driving', [ll(at(0, 0)), ll(at(9000, 0))], { useHighways: 0.1, avoid: { tolls: true }, keepOff: [ll(at(500, 0))] }));
+    ok(/avoid_motorways=1/.test(u) && /avoid_toll=1/.test(u) && !/avoid_unpaved/.test(u) && /nogos=[-\d.]+,[-\d.]+,40/.test(u), u);
+    ok(!/avoid_motorways/.test(BRouter.url('driving', [ll(at(0, 0)), ll(at(9000, 0))], { useHighways: 1 })));
+  });
+  test('backup: road types, gravel, tolls and turns are read from the reply', () => {
+    const legs = BRouter.trip(reply(track), [ll(track[0]), ll(track[track.length - 1])]);
+    ok(legs.length === 1);
+    const o = legs[0];
+    near(o.roads.km.motorway, 5, 0.1); near(o.roads.km.secondary, 5, 0.1); near(o.roads.km.primary, 2, 0.1);
+    near(o.unpavedKm, 8, 0.1); near(o.tollKm, 5, 0.1); near(o.distance, 20000, 100);
+    // 5 km at 105, 5 at 62, 8 at 45 and 2 at 70 km/h; on foot, the reply's own time
+    near(o.duration, 171 + 290 + 640 + 103, 25);
+    near(BRouter.trip(reply(track), [ll(track[0]), ll(track[40])], 'walking')[0].duration, 1200, 1);
+    ok(o.leg.steps.map(s => s.text).join() === 'Start,Turn right,At the roundabout, take exit 2,Arrive', o.leg.steps.map(s => s.text).join());
+    near(o.leg.steps.reduce((s, x) => s + x.distance, 0), o.distance, 1);
+  });
+  test('backup: split at stops, not at points passed through', () => {
+    const mid = ll(at(5000, 60)), ends = [ll(track[0]), ll(track[track.length - 1])];
+    ok(BRouter.trip(reply(track), [ends[0], { ...mid, through: true }, ends[1]]).length === 1);
+    const legs = BRouter.trip(reply(track), [ends[0], mid, ends[1]]);
+    ok(legs.length === 2);
+    near(legs[0].distance, 5000, 300); near(legs[0].roads.km.motorway, 5, 0.3); near(legs[1].roads.km.motorway || 0, 0, 0.3);
+    const both = R.joinOptions(legs[0], legs[1]);
+    near(both.roads.km.unclassified, 8, 0.1);
+  });
+
   // --- colouring the line ---
   test('colouring: woods are found where they are', () => {
     const g = new R.GreenIndex();

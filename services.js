@@ -32,7 +32,10 @@
       if (res.status === 429) {
         throw new ServiceError(`${new URL(url).host} is limiting requests right now. Wait a minute and try again.`);
       }
-      if (!res.ok) throw Object.assign(new ServiceError(`${new URL(url).host} responded ${res.status}`), { status: res.status });
+      if (!res.ok) {
+        const body = (await res.text().catch(() => '')).slice(0, 200);
+        throw Object.assign(new ServiceError(`${new URL(url).host} responded ${res.status}`), { status: res.status, body });
+      }
       const type = res.headers.get('content-type') || '';
       if (!type.includes('json')) throw new ServiceError(`${new URL(url).host} sent an error page`);
       return await res.json();
@@ -363,12 +366,22 @@
   // The public Valhalla server asks for gentle use: one request at a time, ~1/s.
   let valhallaQueue = Promise.resolve();
   let lastValhalla = 0;
+  // When it doesn't answer, leave it alone for a few minutes and use the backup.
+  const VALHALLA_REST = 4 * 60000;
+  let valhallaDownUntil = 0;
   function valhallaThrottled(fn) {
     const run = valhallaQueue.then(async () => {
+      if (Date.now() < valhallaDownUntil) throw new ServiceError('The scenic router isn’t answering right now.');
       const wait = lastValhalla + 1100 - Date.now();
       if (wait > 0) await new Promise(r => setTimeout(r, wait));
       lastValhalla = Date.now();
-      return fn();
+      try {
+        return await fn();
+      } catch (e) {
+        // 400: it answered, there's just no such route. AbortError: the user cancelled.
+        if (e instanceof ServiceError && e.status !== 400) valhallaDownUntil = Date.now() + VALHALLA_REST;
+        throw e;
+      }
     });
     valhallaQueue = run.catch(() => {});
     return run;
@@ -414,7 +427,7 @@
   // each trip is an array of leg options. Alternates only work with 2 points.
   // continuous: no U-turns at intermediate points ("break_through"), so the
   // route carries on through a stop instead of doubling back.
-  async function quietRoute(mode, pts, { useHighways = 0.2, alternates = 0, continuous = false, avoid = {}, keepOff = [], signal } = {}) {
+  async function valhallaRoute(mode, pts, { useHighways = 0.2, alternates = 0, continuous = false, avoid = {}, keepOff = [], signal } = {}) {
     const body = {
       locations: pts.map((p, i) => ({
         lat: +p.lat, lon: +p.lon,
@@ -436,11 +449,51 @@
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      timeout: 25000,
+      timeout: 15000,
       signal,
     }));
     const trips = [data.trip, ...((data.alternates || []).map(a => a.trip))].filter(Boolean);
     return trips.map(t => t.legs.map(valhallaLegToOption));
+  }
+
+  async function quietRoute(mode, pts, opts = {}) {
+    try {
+      return await valhallaRoute(mode, pts, opts);
+    } catch (e) {
+      if ((opts.signal && opts.signal.aborted) || e.status === 400 || !(e instanceof ServiceError)) throw e;
+      console.warn('Scenic router unavailable; using the backup', e);
+      return backupRoute(mode, pts, opts);
+    }
+  }
+
+  // ---------- BRouter (the backup) ----------
+  // One request at a time. When it's busy it turns requests away ("killed by
+  // … watchdog"): only those are worth another try.
+  let brouterChain = Promise.resolve();
+  function backupRoute(mode, pts, { alternates = 0, signal, ...opts } = {}) {
+    const ask = async alt => {
+      const url = BRouter.url(mode, pts, { ...opts, alt });
+      for (let tries = 0; ; tries++) {
+        if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        try {
+          return BRouter.trip(await fetchJson(url, { timeout: 15000, signal }), pts, mode);
+        } catch (e) {
+          if (signal && signal.aborted) throw e;
+          // No status passed on: here a 400 doesn't mean "only gravel goes there".
+          if (tries >= 2 || !/watchdog/.test(e.body || '')) throw new ServiceError(`The backup router couldn’t build this route (${e.message}).`);
+          await new Promise(r => setTimeout(r, 1500 * (tries + 1)));
+        }
+      }
+    };
+    const run = brouterChain.then(async () => {
+      const trips = [await ask(0)];
+      if (alternates && pts.length === 2) {
+        try { trips.push(await ask(1)); } catch (e) { if (signal && signal.aborted) throw e; }
+      }
+      return trips;
+    });
+    brouterChain = run.catch(() => {}).then(() => new Promise(r => setTimeout(r, 600)));
+    return run;
   }
 
   // km of each road class along a Valhalla shape (motorway, trunk, primary,

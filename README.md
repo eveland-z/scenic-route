@@ -194,6 +194,7 @@ makes no requests to the map servers.
 | `roads.js` | Pure logic: road scoring (green/water land cover, winding, backtracking), leg choice |
 | `planner.js` | Pure logic: categories & scoring, candidate filtering, stop selection, sunrise/sunset, direction wording. No network or DOM. |
 | `services.js` | Network: Photon search, OSRM routing/table, with timeouts |
+| `brouter.js` | Requests to and replies from the backup router (pure functions) |
 | `tiles.js` | Map data: decodes OpenFreeMap vector tiles into parks, land cover and scenic stops |
 | `drives.js` | Pure logic: packs a planned trip for storage and back |
 | `data/byways.json` | Scenic byway lines, built by `tools/build_byways.py` from FHWA data |
@@ -208,6 +209,9 @@ makes no requests to the map servers.
   for exact addresses (on Enter only, per its usage policy)
 - Routing: [routing.openstreetmap.de](https://routing.openstreetmap.de) (OSRM, fastest roads and travel-time tables)
   and [valhalla1.openstreetmap.de](https://valhalla1.openstreetmap.de) (Valhalla, quiet roads; rate-limited to ~1 request/s)
+- Backup routing: [brouter.de](https://brouter.de) (BRouter), used for a few minutes at a time when Valhalla doesn't
+  answer. Same kinds of drives, but its directions have no road names and avoiding gravel is best effort. Car times are
+  estimated from road types, because BRouter's own ran long on winding roads
 - Parks, forests, roadside land cover and scenic stops: [OpenFreeMap](https://openfreemap.org) vector tiles
   (OpenMapTiles schema, read in `tiles.js`). Served from a CDN with no rate limit; the
   app doesn't use Overpass at all. Unnamed parks and woods on the chosen route are named with
@@ -224,7 +228,9 @@ makes no requests to the map servers.
     Kentucky Transportation Cabinet; Louisiana DOTD; MassDOT; New Mexico DOT; Wisconsin DOT
   - Everywhere else © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors: `data/byways-osm.json` is under the
     [ODbL](https://opendatacommons.org/licenses/odbl/). For Tennessee it also has rural scenic highways listed in
-    Tenn. Code § 54-17-114 and the Walton Road Scenic Byway (approximate), traced along OpenStreetMap roads.
+    Tenn. Code § 54-17-114, and four byways from TDOT's
+    [driving directions](https://tnscenicbyways.com/) (Great Smoky Mountains without its built-up Maryville–Gatlinburg
+    stretch, Tennessee River Trail, Walton Road, Ocoee), traced along OpenStreetMap roads.
 - "Notable" places: [Wikipedia API](https://en.wikipedia.org/w/api.php), names looked up 50 at
   a time and matched only if the article's coordinates are near the place
 
@@ -234,8 +240,6 @@ provider (Mapbox, Google, GraphHopper) and put the keys behind a small backend.
 
 ## Ideas for next steps
 
-- Reshape a route by dragging the line
-- A backup for the public Valhalla server
-- Use OSM `scenic=yes` road tags as an extra signal (not in the map tiles; needs another source)
+- Follow the drive in the app, with your position on the route
 - Elevation profile for bike and walk routes
 - Photos in popups

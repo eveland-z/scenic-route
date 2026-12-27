@@ -427,7 +427,7 @@ out geom;`;
         km,
         greenPct: km ? chosen.reduce((s, c) => s + c.st.greenKm, 0) / km : 0,
         retracedKm: chosen.reduce((s, c) => s + c.st.overlapKm, 0),
-        quietLegs: chosen.filter(c => c.o.source === 'valhalla').length,
+        quietLegs: chosen.filter(c => c.o.source !== 'osrm').length,
         curvy: km ? chosen.reduce((s, c) => s + c.st.curvy * c.st.km, 0) / km : 0,
       },
     };
@@ -790,6 +790,10 @@ out geom;`;
       source: a.source, coords: [...a.coords, ...b.coords.slice(1)], duration, distance,
       hwKm: sum('hwKm'), tollKm: sum('tollKm'), unpavedKm: sum('unpavedKm'),
       via: [...new Set([...(a.via || []), ...(b.via || [])])].slice(0, 2),
+      roads: a.roads && b.roads ? {
+        km: Object.fromEntries([...new Set([...Object.keys(a.roads.km), ...Object.keys(b.roads.km)])].map(k => [k, (a.roads.km[k] || 0) + (b.roads.km[k] || 0)])),
+        unpavedKm: a.roads.unpavedKm + b.roads.unpavedKm, tollKm: a.roads.tollKm + b.roads.tollKm,
+      } : undefined,
       leg: { duration, distance, steps },
     };
   }
