@@ -96,6 +96,61 @@
     ok(points.length === 9 && points[8].lon === stops[8].lon);
   });
 
+  // --- overlooks and loops ---
+  const spot = (x, y, name) => { const [lon, lat] = at(x, y); return { lon, lat, name }; };
+  test('overlooks: only those beside the road count, one per 500 m', () => {
+    const seen = R.overlooksBeside(straight, [spot(9000, 60, 'b'), spot(3000, -80, 'a'), spot(9100, 40, 'b2'), spot(12000, 900, 'far')]);
+    ok(seen.map(v => v.name).join() === 'a,b', seen.map(v => v.name).join());
+  });
+  test('overlooks: a chain is found with its two ends; strays are ignored', () => {
+    const chain = [0, 2000, 4000, 6000].map(x => spot(x, 0, 'c' + x));
+    const out = R.overlookChains([chain[2], spot(40000, 0, 's'), chain[0], chain[3], chain[1]]);
+    ok(out.length === 1 && out[0].count === 4);
+    ok(out[0].ends.map(e => e.name).sort().join() === 'c0,c6000');
+  });
+  test('overlooks: a round trip joins and leaves the ridge in different directions', () => {
+    const [lon, lat] = at(0, 0), home = { lon, lat };
+    const ridge = Array.from({ length: 13 }, (_, k) => spot(-12000 + k * 2000, 9000, 'r' + k));
+    const [[a, b]] = R.overlookAims([{ spots: ridge }], home, home, { speed: 14, budget: 7200, round: true });
+    ok(Math.abs(a.lon - b.lon) * 90000 > 12000, 'ends too close together');
+    const tight = R.overlookAims([{ spots: ridge }], home, home, { speed: 14, budget: 3000, round: true });
+    ok(tight.length && R.distM([tight[0][0].lon, tight[0][0].lat], [tight[0][1].lon, tight[0][1].lat]) < R.distM([a.lon, a.lat], [b.lon, b.lat]), 'less time, shorter stretch');
+    ok(!R.overlookAims([{ spots: ridge }], home, home, { speed: 14, budget: 900, round: true }).length, 'no time, no detour');
+  });
+  test('way home: turns at the far end and keeps off the way out, but not at the door', () => {
+    const { turn, keepOff } = R.wayOut(line([0, 0], [15000, 0], [0, 0]));
+    near(R.distM([turn.lon, turn.lat], at(15000, 0)), 0, 1);
+    ok(keepOff.length >= 20 && keepOff.length <= 45, String(keepOff.length));
+    ok(keepOff.every(p => R.distM([p.lon, p.lat], at(0, 0)) > 1000));
+  });
+  test('way home: two halves join into one route', () => {
+    const half = (c, name) => ({ source: 'valhalla', coords: c, duration: 600, distance: 8000, hwKm: 1, tollKm: 0, unpavedKm: 0.5, via: [name], leg: { steps: [{ maneuver: { type: 'turn' } }, { maneuver: { type: 'arrive' } }] } });
+    const j = R.joinOptions(half(line([0, 0], [8000, 0]), 'A'), half(line([8000, 0], [0, 0]), 'B'));
+    ok(j.coords.length === 3 && j.duration === 1200 && j.unpavedKm === 1 && j.leg.steps.length === 3 && j.via.join() === 'A,B');
+  });
+  test('doubling back is judged by share of the drive', () => {
+    ok(R.doublesBack({ km: 112, retracedKm: 56 }) && !R.doublesBack({ km: 80, retracedKm: 3 }));
+  });
+  test('overlooks: earn points on scenic, not on fastest', () => {
+    const o = [spot(5000, 5000, 'x'), spot(9000, 5000, 'y')];
+    const v = (style, overlooks) => R.scoreDrive(drive(north, { secondary: 30 }, 30), { ...ctx, style, overlooks }, none).value;
+    near(v(SCENIC, o) - v(SCENIC, []), 4, 0.01);
+    near(v(null, o) - v(null, []), 0, 0.01);
+  });
+  const withLoop = line([0, 0], [8000, 0], [8000, 3000], [4000, 3000], [4000, 1000], [8000, 0], [20000, 0]) /* 13.1 km loop */;
+  test('loops: a detour back to the same spot is measured; a normal route has none', () => {
+    near(R.loopKm(withLoop), 13.1, 1);
+    near(R.loopKm(north), 0, 0.1);
+    ok(R.loopKm(quiet) < 1.5, `recorded route ${R.loopKm(quiet)}`);
+  });
+  test('loops: a loop through woods does not beat going straight on', () => {
+    const g = new R.GreenIndex();
+    g.addOverpass(wood(3900, 900, 8100, 4000));
+    const v = (c, round) => R.scoreDrive(drive(c, { secondary: 20 }, 20), { ...ctx, round }, g).value;
+    ok(v(withLoop, false) < v(straight, false), `${v(withLoop, false)} vs ${v(straight, false)}`);
+    ok(v(withLoop, true) > v(straight, true), 'a round trip may loop');
+  });
+
   // --- colouring the line ---
   test('colouring: woods are found where they are', () => {
     const g = new R.GreenIndex();

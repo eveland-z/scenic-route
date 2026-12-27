@@ -77,6 +77,9 @@ change the list of app files) so phones pick up the new version.
 - **Roads** (Preferences): *Scenic* (avoid highways hard), *Balanced* (smaller roads when cheap), *Fastest*.
 - **Avoid unpaved roads / Avoid tolls** (Preferences, driving only): keeps off gravel and dirt unless it's
   the only way there, and off toll roads. Unpaved miles and tolls are shown on the route either way.
+- **Overlooks**: routes are steered along roads with a chain of mapped overlooks (parkways, ridge roads),
+  and each one beside the road earns points. (Geotagged photo density was tested for this and dropped:
+  on Wikimedia Commons the Blue Ridge Parkway scored the same as I-40.)
 - **Route coloured by greenness**: dark green through woods, parks or beside water, light green through
   open country, tan elsewhere.
 - **My drives**: tap the heart to keep a drive. It opens again with exactly the same roads, without
@@ -116,10 +119,14 @@ Shortcut: press `/` to jump to the destination box.
    sized to your time. Parks reachable only the long way round are skipped, and a park that
    makes a loop come back the way it went (e.g. over a bridge) is dropped from later tours.
    If a park's centre is down a dead end, the route passes the junction instead.
+   Chains of three or more overlooks are tried too, joining and leaving at the overlooks themselves.
+   A round trip that comes home the way it went is re-planned with the way out ruled out for the return.
+   Routes that double back for over 10% of the drive win only if there is nothing else.
 3. For the best few, look up the road class of every stretch (Valhalla `trace_attributes`) and
    measure greenery from OpenStreetMap land cover along the route.
-4. Score: + green km, + country/minor road km, + some for state roads and winding roads;
-   − highway km (heavily on *Scenic*), − road driven twice, − extra minutes. Pick the best that
+4. Score: + overlooks beside the road, + green km, + country/minor road km, + some for state roads and winding roads;
+   − highway km (heavily on *Scenic*), − road driven twice, − loops that come back
+   to the same spot on the way to somewhere else, − extra minutes. Pick the best that
    fits your time. If land-cover data arrives late, re-score and switch ("Switched to a greener route").
 
 **With "Add scenic stops" on**, stops are planned first:
@@ -212,7 +219,6 @@ provider (Mapbox, Google, GraphHopper) and put the keys behind a small backend.
 
 ## Ideas for next steps
 
-- Favour roads where people take scenic photos (geotagged photos on Wikimedia Commons), with cities discounted
 - Reshape a route by dragging the line
 - A backup for the public Valhalla server
 - Use OSM `scenic=yes` road tags as an extra signal (not in the map tiles; needs another source)

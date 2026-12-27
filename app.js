@@ -1507,6 +1507,29 @@
     return all.filter(c => c.bb && c.areaKm2 >= 0.25 && c.areaKm2 <= 400);
   }
 
+  // Mapped viewpoints around the trip. Only a bonus: planning goes on without them.
+  async function overlooksNear(p, radius, line, signal) {
+    const bbox = snapBBox(P.searchBBox(p.start, p.end, radius));
+    const ends = [p.start, p.end].map(x => `${x.lat.toFixed(2)},${x.lon.toFixed(2)}`).join('|');
+    const key = `o1|${bbox.south},${bbox.west},${bbox.north},${bbox.east}|${ends}`;
+    const hit = spotCache.get(key);
+    if (hit) return hit;
+    try {
+      const osm = await Promise.race([
+        GreenTiles.scenicSpots(bbox, line, { signal }),
+        new Promise((_, no) => setTimeout(() => no(new Error('took too long')), 12000)),
+      ]);
+      const list = P.parseCandidates(osm, ['viewpoint']).filter(c => c.category === 'viewpoint')
+        .map(({ name, lat, lon }) => ({ name, lat, lon }));
+      spotCache.set(key, list);
+      return list;
+    } catch (e) {
+      if (signal.aborted) throw e;
+      console.warn('Overlooks unavailable', e);
+      return [];
+    }
+  }
+
   async function planDrive(p, signal, warnings) {
     const style = ROAD_STYLE[p.roads];
     const t0 = Date.now();
@@ -1557,7 +1580,7 @@
     }
     const speed = fastest && fastest.duration > 120 ? Math.max(fastest.distance / fastest.duration, 1) : MODE_SPEED[mode];
 
-    let areas = [];
+    let areas = [], overlooks = [];
     if (style) {
       // 2. Quiet routes: no highways, plus alternatives.
       if (!round) {
@@ -1573,6 +1596,8 @@
         const radius = Math.min(Math.max(round
           ? ((speed * 0.7 * p.budget * 0.85) / (1.4 * (2 + Math.SQRT2))) * 1.4
           : (speed * spare) / 2, 3000), MAX_SEARCH_RADIUS);
+        const looking = overlooksNear(p, radius, fastest ? fastest.coords : [[start.lon, start.lat]], signal);
+        looking.catch(() => {}); // cancelled: reported where it's awaited
         try {
           try {
             areas = await greenAreas(p, radius, signal);
@@ -1587,6 +1612,15 @@
           console.warn('Green areas unavailable', e.details || e);
           warnings.push(['info', 'Couldn’t load park and forest data (check your connection), so the route uses small roads but may miss green areas.', { label: 'Retry', run: () => runPlan() }]);
         }
+        overlooks = await looking;
+      }
+
+      // Drives along a chain of overlooks (a parkway, a ridge road). Overlooks sit
+      // on the scenic road itself, so aiming at them puts the route on it.
+      const aims = Roads.overlookAims(Roads.overlookChains(overlooks), start, end, { speed, budget: p.budget, round });
+      if (aims.length) progress(40, 'Trying roads with overlooks…', 60);
+      for (const [a, b] of aims) {
+        await tryRoute([start, { ...ptOf(a), through: true }, { ...ptOf(b), through: true }, end], [], 'overlooks');
       }
 
       progress(45, 'Trying routes through green areas…', 80);
@@ -1731,6 +1765,28 @@
         await tryRoute([start, ...pts, end], c.vias, `${c.label} (no dead ends)`);
       }
 
+      // Round trips that come home the way they went: keep the way out, and ask
+      // for a way home that stays off it.
+      if (round) {
+        const repeats = c => Roads.doublesBack({ km: c.o.distance / 1000, retracedKm: Roads.selfOverlapKm(c.o.coords) });
+        const worth = c => Roads.overlooksBeside(c.o.coords, overlooks).length * 3 + c.vias.length * 2 - Math.abs(c.o.duration / p.budget - 0.85) * 10;
+        const fix = cands.filter(c => repeats(c) && c.o.duration > p.budget * 0.4 && c.o.duration < p.budget * 1.4)
+          .sort((x, y) => worth(y) - worth(x)).slice(0, 3);
+        if (fix.length) progress(66, 'Finding a different way home…', 72);
+        for (const c of fix) {
+          const { turn, keepOff } = Roads.wayOut(c.o.coords);
+          const opts = { useHighways: style.useHighways, avoid, signal };
+          try {
+            const [[out]] = await S.quietRoute(mode, [start, turn], opts);
+            const [[home]] = await S.quietRoute(mode, [turn, start], { ...opts, keepOff });
+            add(Roads.joinOptions(out, home), c.vias, 'different way home');
+          } catch (e) {
+            if (signal.aborted) throw e;
+            console.warn('No other way home', e);
+          }
+        }
+      }
+
       if (!cands.length && round && avoid.unpaved) {
         // The start itself may be on gravel: try once more allowing it.
         warnings.push(GRAVEL_ONLY);
@@ -1742,7 +1798,7 @@
       greenIndex.addBoxes(areas.map(c => ({ id: c.id, bbox: c.bb })));
       fetchGreen(cands.map(c => c.o.coords));
       progress(70, 'Comparing road types and greenery…', 95);
-      const prelim = cands.map(c => ({ c, v: Roads.scoreDrive(c, { style, fastDur, budget: p.budget, round, areas, avoid: avoiding(p) }, greenIndex).value }))
+      const prelim = cands.map(c => ({ c, v: Roads.scoreDrive(c, { style, fastDur, budget: p.budget, round, areas, overlooks, avoid: avoiding(p) }, greenIndex).value }))
         .sort((x, y) => y.v - x.v).slice(0, 5);
       await Promise.all([
         ...prelim.map(({ c }) => S.roadClasses(mode, c.o.coords, { signal })
@@ -1755,7 +1811,7 @@
       try { learnRoads(cands[0], await S.roadClasses(mode, fastest.coords, { signal })); } catch (e) { if (signal.aborted) throw e; }
     }
 
-    const ctx = { style, fastDur, budget: p.budget, round, areas, avoid: avoiding(p) };
+    const ctx = { style, fastDur, budget: p.budget, round, areas, overlooks, avoid: avoiding(p) };
     const pick = chooseDrive(cands, ctx);
     const options = driveOptions(cands, ctx, pick.c);
     if (style && !round && pick.c.label === 'fastest' && pick.c.stats.hwKm > 1 && slack > 0) {
@@ -1776,7 +1832,10 @@
   function chooseDrive(cands, ctx) {
     const scored = cands.map(c => ({ c, v: Roads.scoreDrive(c, ctx, greenIndex).value }));
     const fits = scored.filter(x => x.c.o.duration <= ctx.budget * 1.02);
-    const pool = fits.length ? fits : [scored.reduce((a, b) => (a.c.o.duration <= b.c.o.duration ? a : b))];
+    // However scenic, a route that doubles back wins only if nothing else will do
+    // (for a round trip, that includes using a fair part of the time).
+    const clean = fits.filter(x => !Roads.doublesBack(x.c.stats) && (!ctx.round || x.c.o.duration >= ctx.budget * 0.4));
+    const pool = clean.length ? clean : fits.length ? fits : [scored.reduce((a, b) => (a.c.o.duration <= b.c.o.duration ? a : b))];
     return pool.reduce((a, b) => (b.v > a.v ? b : a));
   }
 
@@ -1791,7 +1850,7 @@
   function driveOptions(cands, ctx, best) {
     // Options must fit the time and mostly not double back.
     const scored = cands.map(c => ({ c, v: Roads.scoreDrive(c, ctx, greenIndex).value }))
-      .filter(x => x.c === best || (x.c.o.duration <= ctx.budget * 1.02 && x.c.stats.retracedKm <= Math.max(1.5, x.c.stats.km * 0.08)));
+      .filter(x => x.c === best || (x.c.o.duration <= ctx.budget * 1.02 && x.c.stats.retracedKm <= Math.max(1.5, x.c.stats.km * 0.08) && x.c.stats.loopKm <= Math.max(2, x.c.stats.km * 0.08)));
     const out = [{ c: best, tag: 'Recommended' }];
     const add = (x, tag) => {
       if (!x || out.length >= 4 || out.some(o => o.c === x.c)) return;
@@ -2154,6 +2213,8 @@
       if (rs.hwKm < 0.3) badges.push('<span class="badge good-soft">No highways</span>');
       else badges.push(`<span class="badge" title="Motorway or expressway, used only where there was no other way in your time">${fmtDist(rs.hwKm * 1000)} of highway</span>`);
     }
+    const seen = rs.overlooks || [];
+    if (seen.length) badges.push(`<span class="badge good-soft" title="Beside the road: ${esc(seen.slice(0, 12).join(', '))}">⛰ ${seen.length} overlook${seen.length > 1 ? 's' : ''}</span>`);
     if (rs.curvy >= 0.3) badges.push('<span class="badge" title="Winding country roads">〰 Winding roads</span>');
     if (rs.retracedKm >= 0.5) badges.push(`<span class="badge" title="Road driven twice">↩ ${fmtDist(rs.retracedKm * 1000)} retraced</span>`);
     if (!p.round) {
@@ -2194,6 +2255,7 @@
       const extra = !p.round && p.direct.duration ? c.o.duration - p.direct.duration : 0;
       const facts = [
         st.hasGreen ? `🌲 ${Math.round(st.greenPct * 100)}% green` : '',
+        st.overlooks && st.overlooks.length ? `⛰ ${st.overlooks.length} overlook${st.overlooks.length > 1 ? 's' : ''}` : '',
         // Only say "no highways" when the road types are known, not guessed.
         st.hwKm < 0.3 ? (st.classesKnown || c.o.source === 'valhalla' ? 'no highways' : '') : `${fmtDist(st.hwKm * 1000)} highway`,
         extra > 60 ? `+${fmtDur(extra)}` : '',

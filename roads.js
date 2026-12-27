@@ -545,7 +545,7 @@ out geom;`;
   }
   // Score one candidate route. Green and small-road km earn points; highway km,
   // re-driven road and (for one-way trips) extra minutes cost points.
-  function scoreDrive(c, { style, fastDur, round, areas, avoid = {} }, greenIndex) {
+  function scoreDrive(c, { style, fastDur, round, areas, avoid = {}, overlooks = [] }, greenIndex) {
     const o = c.o;
     const km = o.distance / 1000;
     const mix = { highway: 0, main: 0, small: 0, local: 0 };
@@ -562,6 +562,9 @@ out geom;`;
     const greenKm = greenIndex.hasData ? st.greenKm
       : Math.min(km, areas.reduce((s, a) => s + kmInBox(o.coords, a.bb), 0) * 0.8);
     const retracedKm = selfOverlapKm(o.coords);
+    if (o.seenFrom !== overlooks) { o.seen = overlooksBeside(o.coords, overlooks); o.seenFrom = overlooks; }
+    if (o.loopKm == null) o.loopKm = loopKm(o.coords);
+    const looped = round ? 0 : o.loopKm;
     const extraMin = round ? 0 : Math.max(0, o.duration - fastDur) / 60;
     const w = style || { timeWeight: 1e6, quietWeight: 0, hwWeight: 0 };
     // A loop is driven for its own sake: greenery counts double, and busy
@@ -569,13 +572,134 @@ out geom;`;
     const gW = round ? 2 : 1, mainW = round ? 0.1 : 0.25, localW = round ? 0 : 0.1;
     const value = greenKm * gW + mix.small * 0.6 + mix.main * mainW + mix.local * localW + km * st.curvy * w.quietWeight
       - mix.highway * w.hwWeight - retracedKm * 3 - extraMin * w.timeWeight
+      // An overlook is worth about 2 km of woods. A loop costs all it could earn.
+      + (style ? o.seen.length * 2 - looped * 2 : 0)
       // Things you asked to avoid: heavy enough that such a road wins only when nothing else fits.
       - (avoid.unpaved ? (o.unpavedKm || 0) * 8 : 0) - (avoid.tolls && o.tollKm ? 10 + o.tollKm * 4 : 0);
     c.stats = {
       km, mix, greenKm, greenPct: km ? greenKm / km : 0, hasGreen: greenIndex.hasData || areas.length > 0,
-      hwKm: mix.highway, classesKnown: !!c.classes, unpavedKm: o.unpavedKm, tollKm: o.tollKm, retracedKm, curvy: st.curvy, spurs: [],
+      hwKm: mix.highway, classesKnown: !!c.classes, unpavedKm: o.unpavedKm, tollKm: o.tollKm,
+      loopKm: looped, overlooks: o.seen.map(v => v.name), retracedKm, curvy: st.curvy, spurs: [],
     };
     return { value };
+  }
+
+  // ---------- overlooks: roads people stop to look from ----------
+  // Overlooks right beside the road, counted once per 500 m of driving so a
+  // cluster at one car park is one view. Scenic parkways have 2-4 per 10 km;
+  // ordinary roads and highways have none.
+  function overlooksBeside(coords, spots, withinM = 150) {
+    if (!spots || !spots.length || coords.length < 2) return [];
+    const s = sampleLine(coords, 50);
+    const hits = [];
+    for (const v of spots) {
+      let best = withinM, at = -1;
+      for (let i = 0; i < s.length; i++) {
+        if (Math.abs(s[i][1] - v.lat) > 0.002) continue; // over 200 m away
+        const d = distM(s[i], [v.lon, v.lat]);
+        if (d < best) { best = d; at = i; }
+      }
+      if (at >= 0) hits.push({ v, at });
+    }
+    hits.sort((a, b) => a.at - b.at);
+    const out = [];
+    let last = -Infinity;
+    for (const h of hits) if (h.at - last >= 10) { out.push(h.v); last = h.at; }
+    return out;
+  }
+
+  // Chains of three or more overlooks, each within `linkM` of the next: the mark
+  // of a scenic drive. -> [{ count, spots, ends }], ends = the two furthest apart.
+  function overlookChains(spots, linkM = 3500) {
+    const left = new Set(spots), chains = [];
+    const d = (a, b) => distM([a.lon, a.lat], [b.lon, b.lat]);
+    while (left.size) {
+      const chain = [left.values().next().value];
+      left.delete(chain[0]);
+      for (let i = 0; i < chain.length; i++) {
+        for (const v of [...left]) if (d(chain[i], v) <= linkM) { chain.push(v); left.delete(v); }
+      }
+      if (chain.length < 3) continue;
+      const far = from => chain.reduce((m, v) => (d(from, v) > d(from, m) ? v : m), from);
+      const a = far(chain[0]);
+      chains.push({ count: chain.length, spots: chain, ends: [a, far(a)] });
+    }
+    return chains;
+  }
+
+  // Where to join and leave each chain (up to `max` pairs, in driving order):
+  // the longest stretch of it that fits the time. For a round trip the two ends
+  // should lie in different directions, so the way home isn't the way out.
+  function overlookAims(chains, start, end, { speed, budget, round, max = 3 }) {
+    const d = (a, b) => distM([a.lon, a.lat], [b.lon, b.lat]);
+    const brg = v => bearing([start.lon, start.lat], [v.lon, v.lat]);
+    const found = [];
+    for (const { spots } of chains) {
+      let best = null;
+      for (const a of spots) for (const b of spots) {
+        if (a === b) continue;
+        const along = d(a, b);
+        const est = ((d(start, a) + along + d(b, end)) * 1.35) / speed;
+        if (est > budget * 0.95) continue;
+        let turn = Math.abs(brg(a) - brg(b));
+        if (turn > 180) turn = 360 - turn;
+        // Metres of overlook road, less a little for metres spent getting there.
+        const value = along * (round ? Math.min(1, turn / 60) : 1) - 0.15 * (d(start, a) + d(b, end));
+        if (!best || value > best.value) best = { value, pair: [a, b] };
+      }
+      if (best) found.push(best);
+    }
+    return found.sort((x, y) => y.value - x.value).slice(0, max).map(x => x.pair);
+  }
+
+  // Drives a real share of itself twice.
+  const doublesBack = st => st.retracedKm > Math.max(2, st.km * 0.1);
+
+  // For a loop that comes home the way it went: where it turns round (the point
+  // furthest from the start) and points along the way out, for the way home to
+  // keep off. The first km or so is left free: there may be one road to the door.
+  function wayOut(coords, max = 40) {
+    let far = 0, best = -1;
+    coords.forEach((c, i) => { const d = distM(coords[0], c); if (d > best) { best = d; far = i; } });
+    const s = sampleLine(coords.slice(0, far + 1), 100).slice(12, -2);
+    const step = Math.max(5, Math.ceil(s.length / max));
+    return {
+      turn: { lon: coords[far][0], lat: coords[far][1] },
+      keepOff: s.filter((_, i) => i % step === 0).map(([lon, lat]) => ({ lon, lat })),
+    };
+  }
+
+  // Two routes driven one after the other, as a single option.
+  function joinOptions(a, b) {
+    const sum = k => (a[k] == null || b[k] == null ? undefined : a[k] + b[k]);
+    const steps = [...(a.leg.steps || []).filter(s => s.maneuver.type !== 'arrive'), ...(b.leg.steps || [])];
+    const duration = a.duration + b.duration, distance = a.distance + b.distance;
+    return {
+      source: a.source, coords: [...a.coords, ...b.coords.slice(1)], duration, distance,
+      hwKm: sum('hwKm'), tollKm: sum('tollKm'), unpavedKm: sum('unpavedKm'),
+      via: [...new Set([...(a.via || []), ...(b.via || [])])].slice(0, 2),
+      leg: { duration, distance, steps },
+    };
+  }
+
+  // km spent in closed loops: leaving a place and coming back to it. On a trip
+  // to somewhere else that is a detour to nowhere (loops under 600 m, like
+  // motorway ramps, don't count).
+  function loopKm(coords, gapM = 600) {
+    const s = sampleLine(coords, SAMPLE);
+    const first = new Map(), gap = Math.round(gapM / SAMPLE);
+    let n = 0, done = 0;
+    s.forEach((p, i) => {
+      const [x, y] = cellOf(p);
+      let j = Infinity;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const k = first.get(`${x + dx}:${y + dy}`);
+        if (k != null && k < j) j = k;
+      }
+      if (j <= i - gap) { n += i - Math.max(j, done); done = i; }
+      if (!first.has(`${x}:${y}`)) first.set(`${x}:${y}`, i);
+    });
+    return (n * SAMPLE) / 1000;
   }
 
   // ---------- handing the route to another map app ----------
@@ -648,7 +772,7 @@ out geom;`;
   }
 
   const api = {
-    kmInBox, scoreDrive, spacedPoints, handoffPoints,
+    kmInBox, scoreDrive, spacedPoints, handoffPoints, overlooksBeside, overlookChains, overlookAims, doublesBack, wayOut, joinOptions, loopKm,
     distM, lineLengthM, sampleLine, decodePolyline6, overlapKm, addCells,
     GreenIndex, buildCorridorQuery, legStats, greenRuns, selfOverlapKm, encodePolyline6, spurJunction, spurKms, turnDegPerKm, curviness, chooseLegs, combine, corridorPoints,
   };

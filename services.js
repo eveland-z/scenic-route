@@ -414,7 +414,7 @@
   // each trip is an array of leg options. Alternates only work with 2 points.
   // continuous: no U-turns at intermediate points ("break_through"), so the
   // route carries on through a stop instead of doubling back.
-  async function quietRoute(mode, pts, { useHighways = 0.2, alternates = 0, continuous = false, avoid = {}, signal } = {}) {
+  async function quietRoute(mode, pts, { useHighways = 0.2, alternates = 0, continuous = false, avoid = {}, keepOff = [], signal } = {}) {
     const body = {
       locations: pts.map((p, i) => ({
         lat: +p.lat, lon: +p.lon,
@@ -429,6 +429,8 @@
       language: (navigator.language || 'en-US'),
       directions_type: 'maneuvers',
     };
+    // Roads not to use, given as points on them.
+    if (keepOff.length) body.exclude_locations = keepOff.slice(0, 45).map(p => ({ lat: +p.lat, lon: +p.lon }));
     if (alternates && pts.length === 2) body.alternates = alternates;
     const data = await valhallaThrottled(() => fetchJson(`${VALHALLA}/route`, {
       method: 'POST',
