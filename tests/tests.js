@@ -96,6 +96,54 @@
     ok(points.length === 9 && points[8].lon === stops[8].lon);
   });
 
+  // --- colouring the line ---
+  test('colouring: woods are found where they are', () => {
+    const g = new R.GreenIndex();
+    g.addOverpass(wood(5000, -1000, 12000, 1000));
+    const runs = R.greenRuns(straight, g);
+    ok(runs.map(r => r.level).join() === '0,2,0', runs.map(r => r.level).join());
+    near(R.lineLengthM(runs[1].coords), 7000, 250);
+  });
+  test('colouring: stretches join up and cover the whole route', () => {
+    const g = new R.GreenIndex();
+    g.addOverpass(wood(5000, 4000, 9000, 6000));
+    const runs = R.greenRuns(north, g);
+    near(runs.reduce((s, r) => s + R.lineLengthM(r.coords), 0), R.lineLengthM(north), 1);
+    ok(runs.every((r, i) => !i || R.distM(runs[i - 1].coords[runs[i - 1].coords.length - 1], r.coords[0]) < 0.01));
+  });
+  test('colouring: a 100 m copse does not split the line', () => {
+    const g = new R.GreenIndex();
+    g.addOverpass(wood(5000, -500, 5100, 500));
+    ok(R.greenRuns(straight, g).length === 1);
+  });
+
+  // --- avoiding gravel and tolls ---
+  test('avoid: gravel and tolls lose only when you ask', () => {
+    const mk = extra => { const c = drive(north, { secondary: 30 }, 30); Object.assign(c.o, extra); return c; };
+    const v = (c, avoid) => R.scoreDrive(c, { ...ctx, avoid }, none).value;
+    ok(v(mk({ unpavedKm: 5 })) === v(mk({})));
+    ok(v(mk({ unpavedKm: 5 }), { unpaved: true }) < v(mk({}), { unpaved: true }) - 30);
+    ok(v(mk({ tollKm: 1 }), { tolls: true }) < v(mk({}), { tolls: true }) - 10);
+  });
+
+  // --- saved drives ---
+  test('saved drive: comes back the same', () => {
+    const step = { text: 'Turn left', icon: 'left', distance: 100, duration: 9, geometry: { big: 'x'.repeat(999) }, maneuver: { type: 'turn', location: quiet[5] } };
+    const p = {
+      drive: true, mode: 'driving', roads: 'scenic', budget: 5400, start: { lat: 1, lon: 2, name: 'A' }, end: { lat: 3, lon: 4, name: 'B' }, stops: [],
+      depart: new Date(), driveCands: ['big'], roadStats: { km: 48, greenPct: 0.4 },
+      route: { geometry: { type: 'LineString', coordinates: quiet }, duration: 3000, distance: 48000, legs: [{ duration: 3000, distance: 48000, steps: [step] }], handoff: { points: [{ lat: 1, lon: 2 }], kept: 1 } },
+      direct: { geometry: { type: 'LineString', coordinates: straight }, duration: 2000, distance: 20000 },
+    };
+    const text = JSON.stringify(Drives.pack(p, [{ level: 2, coords: quiet }]));
+    ok(text.length < 40000 && !text.includes('xxx'), `${text.length} bytes`);
+    const q = Drives.unpack(JSON.parse(text));
+    const cs = q.route.geometry.coordinates;
+    ok(cs.length === quiet.length && cs.every((c, i) => R.distM(c, quiet[i]) < 0.5));
+    ok(q.route.legs[0].steps[0].text === 'Turn left' && q.route.handoff.points.length === 1);
+    ok(q.route.savedRuns[0].level === 2 && q.direct.duration === 2000 && q.end.name === 'B' && q.stops.length === 0);
+  });
+
   // --- choosing stops ---
   test('stop order: the best order is found', () => {
     const x = [0, 10, 6, 2, 8]; // start, end, three stops

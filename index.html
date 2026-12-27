@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="styles.css?v=57">
+  <link rel="stylesheet" href="styles.css?v=58">
 </head>
 <body>
   <div id="map" aria-label="Map"></div>
@@ -129,6 +129,14 @@
               <label><input type="radio" name="roads" value="fastest"><span>Fastest</span></label>
             </div>
           </div>
+          <label class="switch-row in-prefs drive-only" for="noUnpaved">
+            <span class="switch"><input type="checkbox" id="noUnpaved" role="switch"><span class="knob"></span></span>
+            <span><b>Avoid unpaved roads</b><br><span class="muted small">No gravel or dirt, unless it’s the only way there.</span></span>
+          </label>
+          <label class="switch-row in-prefs drive-only" for="noTolls">
+            <span class="switch"><input type="checkbox" id="noTolls" role="switch"><span class="knob"></span></span>
+            <span><b>Avoid tolls</b></span>
+          </label>
           <label class="switch-row in-prefs" for="wantStops">
             <span class="switch"><input type="checkbox" id="wantStops" role="switch"><span class="knob"></span></span>
             <span><b>Add scenic stops</b><br><span class="muted small">Viewpoints, waterfalls and beaches to stop at on the way.</span></span>
@@ -162,6 +170,11 @@
       </button>
     </form>
 
+    <details class="drives hidden" id="drives">
+      <summary><svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10A4.2 4.2 0 0112 7.4 4.2 4.2 0 0119.5 10c0 5.4-7.5 10-7.5 10z"/></svg>My drives <span class="count" id="drives-count"></span></summary>
+      <ul id="drives-list"></ul>
+    </details>
+
     <!-- Progress -->
     <div id="progress" class="progress hidden" role="status" aria-live="polite">
       <div class="bar"><span></span></div>
@@ -184,12 +197,15 @@
         </div>
         <div class="badges" id="sum-badges"></div>
         <div id="road-mix-wrap"></div>
+        <div class="road-mix-legend green-legend hidden" id="green-legend" aria-label="Route line colours"></div>
         <div class="actions">
           <a class="btn" id="act-gmaps" target="_blank" rel="noopener">
             <svg viewBox="0 0 24 24"><path d="M3 11l18-8-8 18-2-8z"/></svg>Start in Google Maps</a>
-          <button class="btn ghost" id="act-share" type="button" title="Copy shareable link">
+          <button class="btn ghost" id="act-save" type="button" title="Save this drive on this device" aria-label="Save this drive" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10A4.2 4.2 0 0112 7.4 4.2 4.2 0 0119.5 10c0 5.4-7.5 10-7.5 10z"/></svg></button>
+          <button class="btn ghost" id="act-share" type="button" aria-label="Share" title="Copy shareable link">
             <svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></svg><span class="lbl">Share</span></button>
-          <button class="btn ghost" id="act-gpx" type="button" title="Download GPX for GPS apps">
+          <button class="btn ghost" id="act-gpx" type="button" aria-label="Download GPX" title="Download GPX for GPS apps">
             <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span class="lbl">GPX</span></button>
         </div>
       </div>
@@ -251,10 +267,11 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="planner.js?v=57"></script>
-  <script src="roads.js?v=57"></script>
-  <script src="services.js?v=57"></script>
-  <script src="tiles.js?v=57"></script>
-  <script src="app.js?v=57"></script>
+  <script src="planner.js?v=58"></script>
+  <script src="roads.js?v=58"></script>
+  <script src="drives.js?v=58"></script>
+  <script src="services.js?v=58"></script>
+  <script src="tiles.js?v=58"></script>
+  <script src="app.js?v=58"></script>
 </body>
 </html>

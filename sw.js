@@ -5,9 +5,9 @@
 //   when offline.
 // - Leaflet and the Inter font: cached after first use.
 // - Map tiles, search, routing and OpenStreetMap data: never cached here.
-const CACHE = 'scenic-route-v4';
+const CACHE = 'scenic-route-v5';
 const SHELL = [
-  './', './index.html', './styles.css', './planner.js', './roads.js', './services.js', './tiles.js', './app.js',
+  './', './index.html', './styles.css', './planner.js', './roads.js', './drives.js', './services.js', './tiles.js', './app.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png',
 ];
 const LIBS = ['https://unpkg.com/leaflet@', 'https://fonts.googleapis.com/', 'https://fonts.gstatic.com/'];

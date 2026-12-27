@@ -32,7 +32,7 @@
       if (res.status === 429) {
         throw new ServiceError(`${new URL(url).host} is limiting requests right now. Wait a minute and try again.`);
       }
-      if (!res.ok) throw new ServiceError(`${new URL(url).host} responded ${res.status}`);
+      if (!res.ok) throw Object.assign(new ServiceError(`${new URL(url).host} responded ${res.status}`), { status: res.status });
       const type = res.headers.get('content-type') || '';
       if (!type.includes('json')) throw new ServiceError(`${new URL(url).host} sent an error page`);
       return await res.json();
@@ -374,8 +374,13 @@
     return run;
   }
 
-  function costingOptions(mode, useHighways) {
-    if (mode === 'driving') return { auto: { use_highways: useHighways, use_tolls: 0.5, use_tracks: 0 } };
+  // avoid.unpaved is strict: if the only way there is gravel, the request fails (status 400).
+  function costingOptions(mode, useHighways, avoid) {
+    if (mode === 'driving') {
+      const auto = { use_highways: useHighways, use_tolls: avoid.tolls ? 0 : 0.5, use_tracks: 0 };
+      if (avoid.unpaved) auto.exclude_unpaved = true;
+      return { auto };
+    }
     if (mode === 'cycling') return { bicycle: { bicycle_type: 'Hybrid', use_roads: Math.min(0.5, useHighways + 0.1), avoid_bad_surfaces: 0.4 } };
     return {};
   }
@@ -393,6 +398,8 @@
     const distance = leg.summary.length * 1000;
     // km on motorways, from the maneuver flags (a free first guess before road classes arrive)
     const hwKm = (leg.maneuvers || []).reduce((s, m) => s + (m.highway ? m.length || 0 : 0), 0);
+    const flagged = k => (leg.maneuvers || []).reduce((s, m) => s + (m[k] ? m.length || 0 : 0), 0);
+    const tollKm = flagged('toll'), unpavedKm = flagged('rough');
     // The roads it mostly uses, for naming the route ("via CA 1").
     const byName = {};
     for (const m of leg.maneuvers || []) {
@@ -400,14 +407,14 @@
       if (n) byName[n] = (byName[n] || 0) + (m.length || 0);
     }
     const via = Object.entries(byName).sort((a, b) => b[1] - a[1]).slice(0, 2).map(e => e[0]);
-    return { source: 'valhalla', coords, shape: leg.shape, hwKm, via, duration, distance, leg: { duration, distance, steps } };
+    return { source: 'valhalla', coords, shape: leg.shape, hwKm, tollKm, unpavedKm, via, duration, distance, leg: { duration, distance, steps } };
   }
 
   // Route through `pts` preferring quiet roads. Returns an array of trips;
   // each trip is an array of leg options. Alternates only work with 2 points.
   // continuous: no U-turns at intermediate points ("break_through"), so the
   // route carries on through a stop instead of doubling back.
-  async function quietRoute(mode, pts, { useHighways = 0.2, alternates = 0, continuous = false, signal } = {}) {
+  async function quietRoute(mode, pts, { useHighways = 0.2, alternates = 0, continuous = false, avoid = {}, signal } = {}) {
     const body = {
       locations: pts.map((p, i) => ({
         lat: +p.lat, lon: +p.lon,
@@ -417,7 +424,7 @@
           : 'break',
       })),
       costing: VALHALLA_COSTING[mode],
-      costing_options: costingOptions(mode, useHighways),
+      costing_options: costingOptions(mode, useHighways, avoid),
       units: 'kilometers',
       language: (navigator.language || 'en-US'),
       directions_type: 'maneuvers',
@@ -435,7 +442,8 @@
   }
 
   // km of each road class along a Valhalla shape (motorway, trunk, primary,
-  // secondary, tertiary, unclassified, residential, service_other).
+  // secondary, tertiary, unclassified, residential, service_other), plus km
+  // unpaved and km tolled -> { km, unpavedKm, tollKm }.
   async function roadClasses(mode, coords, { signal } = {}) {
     // Long routes: thin the shape (edge_walk follows the roads between points).
     // map_snap matches a thinned shape to the roads (edge_walk needs every vertex).
@@ -447,14 +455,20 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         encoded_polyline: shape, shape_match: 'map_snap', costing: VALHALLA_COSTING[mode],
-        filters: { attributes: ['edge.road_class', 'edge.length'], action: 'include' },
+        filters: { attributes: ['edge.road_class', 'edge.length', 'edge.unpaved', 'edge.toll'], action: 'include' },
       }),
       timeout: 20000,
       signal,
     }));
     const km = {};
-    for (const e of data.edges || []) km[e.road_class || 'other'] = (km[e.road_class || 'other'] || 0) + (e.length || 0);
-    return km;
+    let unpavedKm = 0, tollKm = 0;
+    for (const e of data.edges || []) {
+      const len = e.length || 0;
+      km[e.road_class || 'other'] = (km[e.road_class || 'other'] || 0) + len;
+      if (e.unpaved) unpavedKm += len;
+      if (e.toll) tollKm += len;
+    }
+    return { km, unpavedKm, tollKm };
   }
 
   // Turn an OSRM route into per-leg options (each step carries its geometry).

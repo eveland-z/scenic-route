@@ -275,6 +275,43 @@ rel(around:${radius},${line})->.r;
 out geom;`;
   }
 
+  // ---------- colouring a route by greenness ----------
+  // Splits a line into stretches of one level: 2 woods, parks or water,
+  // 1 open country, 0 neither. Judged every ~100 m; stretches under 300 m join
+  // their neighbour so the line doesn't flicker. -> [{ level, coords }]
+  function greenRuns(coords, index) {
+    const pts = [];
+    coords.forEach((b, i) => {
+      if (i) {
+        const a = coords[i - 1], n = Math.ceil(distM(a, b) / 100);
+        for (let k = 1; k < n; k++) pts.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
+      }
+      pts.push(b);
+    });
+    const runs = [];
+    let from = 0, m = 0;
+    for (let i = 1; i < pts.length; i++) {
+      m += distM(pts[i - 1], pts[i]);
+      if (m < 100 && i < pts.length - 1) continue;
+      const v = index.scorePoint(pts[(from + i) >> 1]);
+      const level = v >= 0.6 ? 2 : v >= 0.4 ? 1 : 0;
+      const last = runs[runs.length - 1];
+      if (last && last.level === level) { last.to = i; last.m += m; } else runs.push({ level, from, to: i, m });
+      from = i; m = 0;
+    }
+    const out = [];
+    for (const r of runs) {
+      const last = out[out.length - 1];
+      if (last && (r.m < 300 || last.level === r.level || last.m < 300)) {
+        if (r.m > last.m) last.level = r.level;
+        last.to = r.to; last.m += r.m;
+        const prev = out[out.length - 2];
+        if (prev && prev.level === last.level) { prev.to = last.to; prev.m += last.m; out.pop(); }
+      } else out.push({ ...r });
+    }
+    return out.map(r => ({ level: r.level, coords: pts.slice(r.from, r.to + 1) }));
+  }
+
   // ---------- winding roads ----------
   // Degrees of turning per km, measured on 50 m samples (ignoring tiny wiggles).
   // Motorways sit around 5-20 deg/km; country roads through hills 100-400+.
@@ -508,7 +545,7 @@ out geom;`;
   }
   // Score one candidate route. Green and small-road km earn points; highway km,
   // re-driven road and (for one-way trips) extra minutes cost points.
-  function scoreDrive(c, { style, fastDur, round, areas }, greenIndex) {
+  function scoreDrive(c, { style, fastDur, round, areas, avoid = {} }, greenIndex) {
     const o = c.o;
     const km = o.distance / 1000;
     const mix = { highway: 0, main: 0, small: 0, local: 0 };
@@ -531,10 +568,12 @@ out geom;`;
     // town arterials (which a loop from a city mostly is otherwise) count little.
     const gW = round ? 2 : 1, mainW = round ? 0.1 : 0.25, localW = round ? 0 : 0.1;
     const value = greenKm * gW + mix.small * 0.6 + mix.main * mainW + mix.local * localW + km * st.curvy * w.quietWeight
-      - mix.highway * w.hwWeight - retracedKm * 3 - extraMin * w.timeWeight;
+      - mix.highway * w.hwWeight - retracedKm * 3 - extraMin * w.timeWeight
+      // Things you asked to avoid: heavy enough that such a road wins only when nothing else fits.
+      - (avoid.unpaved ? (o.unpavedKm || 0) * 8 : 0) - (avoid.tolls && o.tollKm ? 10 + o.tollKm * 4 : 0);
     c.stats = {
       km, mix, greenKm, greenPct: km ? greenKm / km : 0, hasGreen: greenIndex.hasData || areas.length > 0,
-      hwKm: mix.highway, classesKnown: !!c.classes, retracedKm, curvy: st.curvy, spurs: [],
+      hwKm: mix.highway, classesKnown: !!c.classes, unpavedKm: o.unpavedKm, tollKm: o.tollKm, retracedKm, curvy: st.curvy, spurs: [],
     };
     return { value };
   }
@@ -611,7 +650,7 @@ out geom;`;
   const api = {
     kmInBox, scoreDrive, spacedPoints, handoffPoints,
     distM, lineLengthM, sampleLine, decodePolyline6, overlapKm, addCells,
-    GreenIndex, buildCorridorQuery, legStats, selfOverlapKm, encodePolyline6, spurJunction, spurKms, turnDegPerKm, curviness, chooseLegs, combine, corridorPoints,
+    GreenIndex, buildCorridorQuery, legStats, greenRuns, selfOverlapKm, encodePolyline6, spurJunction, spurKms, turnDegPerKm, curviness, chooseLegs, combine, corridorPoints,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Roads = api;

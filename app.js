@@ -295,6 +295,8 @@
   if (savedPrefs.roads) setRoads(savedPrefs.roads);
   $('allowSpurs').checked = !!savedPrefs.allowSpurs;
   $('wantStops').checked = !!savedPrefs.wantStops;
+  $('noUnpaved').checked = !!savedPrefs.noUnpaved;
+  $('noTolls').checked = !!savedPrefs.noTolls;
   const syncStopsUi = () => $('prefs-body').classList.toggle('with-stops', $('wantStops').checked);
   syncStopsUi();
   $('wantStops').addEventListener('change', () => {
@@ -302,7 +304,7 @@
     savePrefs();
     if (state.hasPlanned && ready()) runPlan();
   });
-  $('allowSpurs').addEventListener('change', () => {
+  for (const id of ['allowSpurs', 'noUnpaved', 'noTolls']) $(id).addEventListener('change', () => {
     savePrefs();
     if (state.hasPlanned && ready()) runPlan();
   });
@@ -311,7 +313,7 @@
     store.set('prefs', {
       cats: [...enabledCats], mode: getMode(), dwell: +$('dwell').value,
       maxStops: +$('maxStops').value, budget: +$('budget').value, roads: getRoads(), allowSpurs: $('allowSpurs').checked,
-      wantStops: $('wantStops').checked,
+      wantStops: $('wantStops').checked, noUnpaved: $('noUnpaved').checked, noTolls: $('noTolls').checked,
     });
     updatePrefsHint();
   }
@@ -410,6 +412,8 @@
       roads: getRoads(),
       allowSpurs: $('allowSpurs').checked,
       wantStops: $('wantStops').checked,
+      noUnpaved: $('noUnpaved').checked,
+      noTolls: $('noTolls').checked,
     };
   }
 
@@ -1320,7 +1324,8 @@
   }
 
   function roadStatsOf(pick, style) {
-    return { ...pick.stats, spurs: pick.spurs, hasGreen: !!style && greenIndex.hasData };
+    const sum = k => (pick.chosen.every(c => c.o[k] != null) ? pick.chosen.reduce((s, c) => s + c.o[k], 0) : undefined);
+    return { ...pick.stats, unpavedKm: sum('unpavedKm'), tollKm: sum('tollKm'), spurs: pick.spurs, hasGreen: !!style && greenIndex.hasData };
   }
 
   // Route through the stops, choosing for each leg between the fastest road
@@ -1338,9 +1343,23 @@
     const styleW = { ...(style || { timeWeight: 1e6, quietWeight: 0 }), overlapWeight: overlapWeight(p), spurWeight: spurWeight(p) };
     const choose = () => Roads.chooseLegs(options, { slack: slack(), style: styleW, index: style ? greenIndex : null });
 
+    const limits = avoiding(p);
+    let avoid = limits;
+    if (limits.unpaved || limits.tolls) {
+      // The fast router can't avoid tolls or gravel: replace its legs with ones that do.
+      try {
+        const r = await avoidRoute(p.mode, pts, limits, { useHighways: 1, continuous: !p.allowSpurs, signal });
+        avoid = r.avoid;
+        if (r.trips[0] && r.trips[0].length === options.length) r.trips[0].forEach((o, i) => { options[i] = [o]; });
+      } catch (e) {
+        if (signal && signal.aborted) throw e;
+        console.warn('Avoiding tolls/unpaved failed', e);
+      }
+    }
+
     if (style) {
       try {
-        const [quiet] = await S.quietRoute(p.mode, pts, { useHighways: style.useHighways, continuous: !p.allowSpurs, signal });
+        const [quiet] = await S.quietRoute(p.mode, pts, { useHighways: style.useHighways, continuous: !p.allowSpurs, avoid, signal });
         if (quiet && quiet.length === options.length) quiet.forEach((o, i) => options[i].push(o));
       } catch (e) {
         if (signal && signal.aborted) throw e;
@@ -1354,7 +1373,7 @@
         .sort((a, b) => b.ov - a.ov).slice(0, 3);
       for (const { i } of bad) {
         try {
-          const trips = await S.quietRoute(p.mode, [pts[i], pts[i + 1]], { useHighways: style.useHighways, alternates: 2, signal });
+          const trips = await S.quietRoute(p.mode, [pts[i], pts[i + 1]], { useHighways: style.useHighways, alternates: 2, avoid, signal });
           trips.forEach(t => { if (t[0]) options[i].push(t[0]); });
         } catch (e) {
           if (signal && signal.aborted) throw e;
@@ -1425,6 +1444,26 @@
     return o;
   }
 
+  function learnRoads(c, { km, unpavedKm, tollKm }) {
+    c.classes = km;
+    c.o.unpavedKm = unpavedKm;
+    c.o.tollKm = tollKm;
+  }
+
+  // Unpaved roads and tolls to keep off (driving only).
+  const avoiding = p => (p.mode === 'driving' ? { unpaved: !!p.noUnpaved, tolls: !!p.noTolls } : {});
+  // Route within those limits. If an end can only be reached on gravel, gravel is allowed.
+  async function avoidRoute(mode, pts, avoid, opts) {
+    try {
+      return { trips: await S.quietRoute(mode, pts, { ...opts, avoid }), avoid };
+    } catch (e) {
+      if (!avoid.unpaved || e.status !== 400) throw e;
+      const eased = { ...avoid, unpaved: false };
+      return { trips: await S.quietRoute(mode, pts, { ...opts, avoid: eased }), avoid: eased };
+    }
+  }
+  const GRAVEL_ONLY = ['info', 'There’s no fully paved way for this trip, so the route may include some unpaved road.'];
+
   // Fastest route as a single option; falls back to Valhalla if OSRM is down.
   async function fastestOption(mode, pts, signal) {
     try {
@@ -1472,6 +1511,7 @@
     const style = ROAD_STYLE[p.roads];
     const t0 = Date.now();
     const { start, end, round, mode } = p;
+    let avoid = p.gravelOk ? { ...avoiding(p), unpaved: false } : avoiding(p); // for requests; may be eased
     const cands = [];
     // Keep only the areas the route really drives inside (a via can snap to a road outside).
     const add = (o, through, label) => {
@@ -1479,7 +1519,7 @@
     };
     const tryRoute = async (pts, through, label, alternates = 0) => {
       try {
-        const trips = await S.quietRoute(mode, pts, { useHighways: style ? style.useHighways : 1, alternates, signal });
+        const trips = await S.quietRoute(mode, pts, { useHighways: style ? style.useHighways : 1, alternates, avoid, signal });
         const before = cands.length;
         trips.forEach((t, i) => add(t[0], through, i ? `${label} (alt ${i})` : label));
         return cands[before] || null;
@@ -1494,7 +1534,20 @@
     progress(15, 'Checking the fastest route…');
     let fastest = null;
     if (!round) {
-      fastest = await fastestOption(mode, [start, end], signal);
+      if (avoid.unpaved || avoid.tolls) {
+        // The fast router can't avoid these; the quiet one can.
+        try {
+          const r = await avoidRoute(mode, [start, end], avoid, { useHighways: 1, signal });
+          if (avoid.unpaved && !r.avoid.unpaved) warnings.push(GRAVEL_ONLY);
+          avoid = r.avoid;
+          fastest = r.trips[0][0];
+        } catch (e) {
+          if (signal.aborted) throw e;
+          console.warn('Avoiding tolls/unpaved failed', e);
+          warnings.push(['warn', 'Couldn’t check for tolls and unpaved roads just now, so this route may include them.']);
+        }
+      }
+      if (!fastest) fastest = await fastestOption(mode, [start, end], signal);
       add(fastest, [], 'fastest');
     }
     const fastDur = fastest ? fastest.duration : 0;
@@ -1678,26 +1731,31 @@
         await tryRoute([start, ...pts, end], c.vias, `${c.label} (no dead ends)`);
       }
 
+      if (!cands.length && round && avoid.unpaved) {
+        // The start itself may be on gravel: try once more allowing it.
+        warnings.push(GRAVEL_ONLY);
+        return planDrive({ ...p, gravelOk: true }, signal, warnings);
+      }
       if (!cands.length && round) throw new S.ServiceError('Couldn’t find a loop from here. Try a different start or more time.');
 
       // 4. Roadside green data + road classes for each candidate (in parallel).
       greenIndex.addBoxes(areas.map(c => ({ id: c.id, bbox: c.bb })));
       fetchGreen(cands.map(c => c.o.coords));
       progress(70, 'Comparing road types and greenery…', 95);
-      const prelim = cands.map(c => ({ c, v: Roads.scoreDrive(c, { style, fastDur, budget: p.budget, round, areas }, greenIndex).value }))
+      const prelim = cands.map(c => ({ c, v: Roads.scoreDrive(c, { style, fastDur, budget: p.budget, round, areas, avoid: avoiding(p) }, greenIndex).value }))
         .sort((x, y) => y.v - x.v).slice(0, 5);
       await Promise.all([
         ...prelim.map(({ c }) => S.roadClasses(mode, c.o.coords, { signal })
-          .then(k => { c.classes = k; })
+          .then(k => learnRoads(c, k))
           .catch(e => { if (signal.aborted) throw e; })),
         waitGreen(GREEN_WAIT - (Date.now() - t0)),
       ]);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     } else if (fastest) {
-      try { cands[0].classes = await S.roadClasses(mode, fastest.coords, { signal }); } catch (e) { if (signal.aborted) throw e; }
+      try { learnRoads(cands[0], await S.roadClasses(mode, fastest.coords, { signal })); } catch (e) { if (signal.aborted) throw e; }
     }
 
-    const ctx = { style, fastDur, budget: p.budget, round, areas };
+    const ctx = { style, fastDur, budget: p.budget, round, areas, avoid: avoiding(p) };
     const pick = chooseDrive(cands, ctx);
     const options = driveOptions(cands, ctx, pick.c);
     if (style && !round && pick.c.label === 'fastest' && pick.c.stats.hwKm > 1 && slack > 0) {
@@ -1778,6 +1836,7 @@
     p.chosen = opt.c;
     p.userPicked = true;
     p.route = Roads.combine([{ o: opt.c.o }]);
+    p.savedId = null;
     p.roadStats = opt.c.stats;
     p.through = opt.c.through;
     render({ fit: false });
@@ -1805,6 +1864,7 @@
       p.through = pick.c.through;
       if (changed) {
         p.route = Roads.combine([{ o: pick.c.o }]);
+        p.savedId = null;
         render({ fit: false });
         toast('Switched to a greener route');
       } else render({ fit: false });
@@ -1822,6 +1882,7 @@
       const built = await buildRoute(p, stops);
       if (seq !== rerouteSeq || state.plan !== p) return;
       p.route = built.route;
+      p.savedId = null;
       p.roadStats = built.roadStats;
       refineWhenGreenArrives(p, built);
       render({ fit: false });
@@ -1909,6 +1970,22 @@
       </div></div>`;
   }
 
+  // The route line's colours, by what's beside the road.
+  const GREEN_LEVELS = [
+    { label: 'Built-up or no data', color: '#b08d57' },
+    { label: 'Open country', color: '#8fc31f' },
+    { label: 'Woods, parks or water', color: '#1f6f43' },
+  ];
+  $('green-legend').innerHTML = GREEN_LEVELS.slice().reverse().map(g => `<span><i style="background:${g.color}"></i>${g.label}</span>`).join('');
+  // Worked out once per route, again only if more land-cover data has arrived.
+  function greenRunsOf(route) {
+    if (route.savedRuns) return route.savedRuns;
+    if (!greenIndex.hasData || route.geometry.coordinates.length < 2) return [];
+    const n = greenIndex.features.size;
+    if (!route.runs || route.runsAt !== n) { route.runs = Roads.greenRuns(route.geometry.coordinates, greenIndex); route.runsAt = n; }
+    return route.runs;
+  }
+
   function render({ fit }) {
     const p = state.plan;
     layers.route.clearLayers();
@@ -1932,6 +2009,11 @@
     });
     L.geoJSON(p.route.geometry, { interactive: false, style: { color: '#ffffff', weight: 10, opacity: 0.95, lineJoin: 'round' } }).addTo(layers.route);
     const line = L.geoJSON(p.route.geometry, { interactive: false, style: { color: '#1f6f43', weight: 6, opacity: 1, lineJoin: 'round' } }).addTo(layers.route);
+    const runs = greenRunsOf(p.route);
+    for (const r of runs) {
+      if (r.level < 2) L.geoJSON({ type: 'LineString', coordinates: r.coords }, { interactive: false, style: { color: GREEN_LEVELS[r.level].color, weight: 6, opacity: 1, lineCap: 'butt', lineJoin: 'round' } }).addTo(layers.route);
+    }
+    $('green-legend').classList.toggle('hidden', !runs.length);
 
     for (const c of p.cands) {
       if (p.stops.includes(c)) continue;
@@ -1960,6 +2042,7 @@
     renderDirections();
     renderNearby();
     prepareHandoff(p);
+    renderDrives();
     $('results').classList.remove('hidden');
     $('empty').classList.add('hidden');
     $('panel').classList.remove('collapsed');
@@ -2044,11 +2127,22 @@
     const golden = sched.filter((x, i) => !x.via && x.light === 'golden' && GOLDEN_CATS.has(p.stops[i].category)).length;
     if (dark) badges.push(`<span class="badge bad" title="Stops reached between sunset and sunrise">☾ ${dark} after dark</span>`);
     if (golden) badges.push(`<span class="badge gold" title="Within an hour of sunrise or sunset">☀ ${golden} at golden hour</span>`);
+    badges.push(...surfaceBadges(p));
     if (pct > 100) badges.push(`<span class="badge bad">${fmtDur(total - p.budget)} over your time</span>`);
     else if (p.stops.length) badges.push(`<span class="badge">${fmtDur(p.budget - total)} to spare</span>`);
     $('sum-badges').innerHTML = badges.join('');
 
     syncGmaps();
+  }
+
+  // Unpaved and toll km are worth knowing whether or not you asked to avoid them.
+  function surfaceBadges(p) {
+    const rs = p.roadStats || {};
+    if (p.mode !== 'driving') return [];
+    const out = [];
+    if (rs.unpavedKm >= 0.2) out.push(`<span class="badge${p.noUnpaved ? ' bad' : ''}" title="Gravel or dirt road">${fmtDist(rs.unpavedKm * 1000)} unpaved</span>`);
+    if (rs.tollKm >= 0.1) out.push(`<span class="badge${p.noTolls ? ' bad' : ''}" title="Includes toll road">Tolls</span>`);
+    return out;
   }
 
   function renderDriveSummary(p, total, pct) {
@@ -2063,10 +2157,12 @@
     if (rs.curvy >= 0.3) badges.push('<span class="badge" title="Winding country roads">〰 Winding roads</span>');
     if (rs.retracedKm >= 0.5) badges.push(`<span class="badge" title="Road driven twice">↩ ${fmtDist(rs.retracedKm * 1000)} retraced</span>`);
     if (!p.round) {
+      const limited = avoiding(p).unpaved || avoiding(p).tolls;
       const extra = total - p.direct.duration;
-      if (extra > 30) badges.push(`<span class="badge" title="Compared with the fastest route">+${fmtDur(extra)} vs fastest</span>`);
-      else badges.push('<span class="badge">As fast as the fastest route</span>');
+      if (extra > 30) badges.push(`<span class="badge" title="Compared with the fastest route${limited ? ' that keeps to what you asked to avoid' : ''}">+${fmtDur(extra)} vs fastest${limited ? ' allowed' : ''}</span>`);
+      else badges.push(`<span class="badge">As fast as the fastest ${limited ? 'allowed ' : ''}route</span>`);
     }
+    badges.push(...surfaceBadges(p));
     if (pct > 100) badges.push(`<span class="badge bad">${fmtDur(total - p.budget)} over your time</span>`);
     $('sum-badges').innerHTML = badges.join('');
 
@@ -2462,10 +2558,99 @@
       : p.stops.length ? p.stops.slice(0, 9) : Roads.spacedPoints(p.route.geometry.coordinates, n);
     if (wps.length) params.set('waypoints', wps.map(ll).join('|'));
     // A highway-free drive: tell Google to stay off them between the points too.
-    const rs = p.roadStats;
-    if (p.drive && p.mode === 'driving' && rs.classesKnown && rs.hwKm < 0.3) params.set('avoid', 'highways');
+    const rs = p.roadStats, avoid = [];
+    if (p.drive && p.mode === 'driving' && rs.classesKnown && rs.hwKm < 0.3) avoid.push('highways');
+    if (avoiding(p).tolls && !rs.tollKm) avoid.push('tolls');
+    if (avoid.length) params.set('avoid', avoid.join('|'));
     return `https://www.google.com/maps/dir/?${params}`;
   }
+
+  // ---------- my drives ----------
+  // Whole routes kept in this browser, so opening one needs no planning and
+  // gives exactly the same roads.
+  const getDrives = () => { const d = store.get('drives', []); return Array.isArray(d) ? d.filter(x => x && x.id && x.route && x.start && x.end) : []; };
+  function storeDrives(list) {
+    if (store.set('drives', list)) return true;
+    // Full: the scenic-spot cache can be rebuilt, so it makes way.
+    try { localStorage.removeItem('sr:spots'); } catch { /* storage unavailable */ }
+    return store.set('drives', list);
+  }
+  const driveTitle = p => (p.round ? `Loop from ${p.start.name}` : `${p.start.name} to ${p.end.name}`);
+  function saveDrive() {
+    const p = state.plan;
+    if (!p) return;
+    if (p.savedId && getDrives().some(d => d.id === p.savedId)) { removeDrive(p.savedId); return; }
+    const d = { id: Date.now().toString(36), savedAt: Date.now(), name: driveTitle(p), sub: p.drive && p.chosen ? routeName(p.chosen) : p.savedSub || '', ...Drives.pack(p, greenRunsOf(p.route)) };
+    if (!storeDrives([d, ...getDrives()])) { toast('Couldn’t save: this browser’s storage is full or turned off.'); return; }
+    p.savedId = d.id;
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    renderDrives();
+    toast('Saved to My drives on this device');
+  }
+  function removeDrive(id) {
+    const before = getDrives(), at = before.findIndex(d => d.id === id);
+    if (at < 0) return;
+    storeDrives(before.filter(d => d.id !== id));
+    renderDrives();
+    showAlert(`Removed “${before[at].name}” from My drives.`, 'info', { label: 'Undo', run: () => {
+      const now = getDrives();
+      now.splice(Math.min(at, now.length), 0, before[at]);
+      storeDrives(now);
+      renderDrives();
+      hideAlert();
+    } });
+  }
+  function openDrive(id) {
+    const d = getDrives().find(x => x.id === id);
+    if (!d) return;
+    if (runCtrl) { runCtrl.abort(); runCtrl = null; setLoading(false); progressDone(); }
+    hideAlert();
+    if (document.activeElement) document.activeElement.blur(); // closes the keyboard and suggestions
+    $('drives').open = false;
+    rerouteSeq++; // an edit still loading belongs to the previous trip
+    // Leaves now (or at the time set in the form), like any other trip.
+    const p = { ...Drives.unpack(d), depart: $('depart').value ? timeToDate($('depart').value) : new Date(), savedId: d.id, savedSub: d.sub };
+    const check = (name, v) => { const r = document.querySelector(`input[name=${name}][value="${v}"]`); if (r) r.checked = true; };
+    check('mode', p.mode);
+    check('roads', p.roads);
+    if (getTimeType() !== 'budget') { check('timeType', 'budget'); document.querySelector('input[name=timeType][value=budget]').dispatchEvent(new Event('change')); }
+    $('budget').value = Math.round(p.budget / 60);
+    for (const k of ['allowSpurs', 'wantStops', 'noUnpaved', 'noTolls']) $(k).checked = !!p[k];
+    syncStopsUi();
+    syncPresets();
+    updatePrefsHint();
+    setRound(!!p.round, { replan: false });
+    setPlace('start', p.start, { silent: true });
+    if (!p.round) setPlace('end', p.end, { silent: true });
+    state.plan = p;
+    state.hasPlanned = true;
+    render({ fit: true });
+    updateHash();
+    $('panel').scrollTop = 0;
+    // On a phone the sheet may still be shrinking: fit again once it has settled.
+    if (isMobile()) setTimeout(() => { if (state.plan === p) $('btn-fit').click(); }, 600);
+  }
+  function renderDrives() {
+    const list = getDrives();
+    $('drives').classList.toggle('hidden', !list.length);
+    $('drives-count').textContent = list.length || '';
+    $('drives-list').innerHTML = list.map(d => `<li>
+      <button type="button" class="drive-open" data-open="${esc(d.id)}"><b>${esc(d.name)}</b>
+        <span>${esc([fmtDur(d.route.duration), fmtDist(d.route.distance), d.sub].filter(Boolean).join(' · '))}</span></button>
+      <button type="button" class="icon-btn drive-x" data-drop="${esc(d.id)}" aria-label="Remove ${esc(d.name)}" title="Remove">${svg(ICONS.x)}</button></li>`).join('');
+    const p = state.plan, on = !!(p && p.savedId && list.some(d => d.id === p.savedId));
+    $('act-save').classList.toggle('on', on);
+    $('act-save').setAttribute('aria-pressed', on);
+    $('act-save').title = on ? 'Saved. Click to remove from My drives' : 'Save this drive on this device';
+  }
+  $('act-save').addEventListener('click', saveDrive);
+  $('drives-list').addEventListener('click', e => {
+    const open = e.target.closest('[data-open]'), drop = e.target.closest('[data-drop]');
+    if (open) openDrive(open.dataset.open);
+    else if (drop) removeDrive(drop.dataset.drop);
+  });
+  window.addEventListener('storage', e => { if (e.key === 'sr:drives') renderDrives(); });
+  renderDrives();
 
   function xmlEsc(s) { return String(s).replace(/[<>&"']/g, ch => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[ch])); }
   $('act-gpx').addEventListener('click', () => {
@@ -2550,6 +2735,8 @@ ${pts}
     q.set('roads', p.roads);
     if (p.allowSpurs) q.set('spurs', '1');
     if (p.wantStops) q.set('stops', '1');
+    if (p.noUnpaved) q.set('paved', '1');
+    if (p.noTolls) q.set('notolls', '1');
     history.replaceState(null, '', '#' + q.toString());
   }
   $('act-share').addEventListener('click', () => {
@@ -2587,6 +2774,8 @@ ${pts}
     if (q.get('roads')) setRoads(q.get('roads'));
     $('allowSpurs').checked = q.get('spurs') === '1';
     $('wantStops').checked = q.get('stops') === '1';
+    $('noUnpaved').checked = q.get('paved') === '1';
+    $('noTolls').checked = q.get('notolls') === '1';
     syncStopsUi();
     if (q.get('max')) $('maxStops').value = q.get('max');
     if (q.get('look')) {

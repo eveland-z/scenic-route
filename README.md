@@ -75,6 +75,12 @@ change the list of app files) so phones pick up the new version.
   alternatives), each with time, main roads or parks, green share, highway distance and a
   road-type bar. Alternatives show as grey lines on the map; click a card or a line to switch.
 - **Roads** (Preferences): *Scenic* (avoid highways hard), *Balanced* (smaller roads when cheap), *Fastest*.
+- **Avoid unpaved roads / Avoid tolls** (Preferences, driving only): keeps off gravel and dirt unless it's
+  the only way there, and off toll roads. Unpaved miles and tolls are shown on the route either way.
+- **Route coloured by greenness**: dark green through woods, parks or beside water, light green through
+  open country, tan elsewhere.
+- **My drives**: tap the heart to keep a drive. It opens again with exactly the same roads, without
+  planning. Drives are stored only in the browser on that device.
 - **Scenic stops (optional)**: switch on "Add scenic stops" for viewpoints, waterfalls, beaches and
   more. Stops are chosen so the route stays continuous (no dead-end out-and-backs) unless you
   allow them.
@@ -178,6 +184,7 @@ makes no requests to the map servers.
 | `planner.js` | Pure logic: categories & scoring, candidate filtering, stop selection, sunrise/sunset, direction wording. No network or DOM. |
 | `services.js` | Network: Photon search, OSRM routing/table, with timeouts |
 | `tiles.js` | Map data: decodes OpenFreeMap vector tiles into parks, land cover and scenic stops |
+| `drives.js` | Pure logic: packs a planned trip for storage and back |
 | `tests/` | Browser test page for the pure logic, with a recorded sample route |
 | `app.js` | UI: map, search boxes, planning flow, rendering, sharing/export |
 
