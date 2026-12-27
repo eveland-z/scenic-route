@@ -492,7 +492,124 @@ out geom;`;
     return { pts, keys };
   }
 
+  // ---------- scoring a whole drive ----------
+  const CLASS_GROUP = {
+    motorway: 'highway', trunk: 'highway', primary: 'main',
+    secondary: 'small', tertiary: 'small', unclassified: 'small',
+  }; // everything else (residential, service, …) is 'local'
+  function kmInBox(coords, bb) {
+    const [w, s, e, n] = bb;
+    const isIn = ([x, y]) => x >= w && x <= e && y >= s && y <= n;
+    let m = 0;
+    for (let i = 1; i < coords.length; i++) {
+      if (isIn(coords[i]) && isIn(coords[i - 1])) m += distM(coords[i - 1], coords[i]);
+    }
+    return m / 1000;
+  }
+  // Score one candidate route. Green and small-road km earn points; highway km,
+  // re-driven road and (for one-way trips) extra minutes cost points.
+  function scoreDrive(c, { style, fastDur, round, areas }, greenIndex) {
+    const o = c.o;
+    const km = o.distance / 1000;
+    const mix = { highway: 0, main: 0, small: 0, local: 0 };
+    if (c.classes) {
+      const total = Object.values(c.classes).reduce((s, v) => s + v, 0) || 1;
+      for (const [k, v] of Object.entries(c.classes)) mix[CLASS_GROUP[k] || 'local'] += (v / total) * km;
+    } else {
+      // Before road classes arrive: motorway flags if we have them, else guess from speed.
+      const avg = (o.distance / Math.max(o.duration, 1)) * 3.6;
+      mix.highway = o.hwKm != null ? o.hwKm : km * Math.min(1, Math.max(0, (avg - 70) / 30));
+      mix.main = km - mix.highway;
+    }
+    const st = legStats(o.coords, greenIndex.hasData ? greenIndex : null, null);
+    const greenKm = greenIndex.hasData ? st.greenKm
+      : Math.min(km, areas.reduce((s, a) => s + kmInBox(o.coords, a.bb), 0) * 0.8);
+    const retracedKm = selfOverlapKm(o.coords);
+    const extraMin = round ? 0 : Math.max(0, o.duration - fastDur) / 60;
+    const w = style || { timeWeight: 1e6, quietWeight: 0, hwWeight: 0 };
+    // A loop is driven for its own sake: greenery counts double, and busy
+    // town arterials (which a loop from a city mostly is otherwise) count little.
+    const gW = round ? 2 : 1, mainW = round ? 0.1 : 0.25, localW = round ? 0 : 0.1;
+    const value = greenKm * gW + mix.small * 0.6 + mix.main * mainW + mix.local * localW + km * st.curvy * w.quietWeight
+      - mix.highway * w.hwWeight - retracedKm * 3 - extraMin * w.timeWeight;
+    c.stats = {
+      km, mix, greenKm, greenPct: km ? greenKm / km : 0, hasGreen: greenIndex.hasData || areas.length > 0,
+      hwKm: mix.highway, classesKnown: !!c.classes, retracedKm, curvy: st.curvy, spurs: [],
+    };
+    return { value };
+  }
+
+  // ---------- handing the route to another map app ----------
+  // Points that hold another router to this route: n of them, evenly spaced by
+  // vertex. Vertices bunch up on winding roads, which is where a router is most
+  // tempted to cut across, so this beats spacing by distance.
+  function spacedPoints(coords, n) {
+    const out = [];
+    for (let k = 1; k <= n; k++) {
+      const [lon, lat] = coords[Math.round((k / (n + 1)) * (coords.length - 1))];
+      out.push({ lat, lon });
+    }
+    return out;
+  }
+
+  // Where along `s` (25 m samples of our route) each point falls, in order.
+  function placeAlong(s, pts) {
+    let from = 0;
+    return pts.map(p => {
+      let best = from, bestD = Infinity;
+      for (let i = from; i < s.length; i++) {
+        const d = distM(s[i], [+p.lon, +p.lat]);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      from = best;
+      return { i: best, lat: +p.lat, lon: +p.lon };
+    });
+  }
+
+  // Stretches of our route (sample ranges, 300 m or longer) that `driven` misses.
+  function strays(s, driven) {
+    const cells = addCells(sampleLine(driven, SAMPLE), new Set());
+    const runs = [];
+    let a = -1;
+    for (let i = 0; i <= s.length; i++) {
+      const off = i < s.length && !overlapKm([s[i]], cells);
+      if (off && a < 0) a = i;
+      if (!off && a >= 0) { if (i - a >= 12) runs.push([a, i]); a = -1; }
+    }
+    return runs;
+  }
+
+  // Waypoints for another map app. Starts with a few spaced points, asks a real
+  // router what it would drive through them (`routeVia(points)` -> coords), and
+  // adds a point in each stretch it strays from. Stops are always kept, in order.
+  // Returns { points, kept } for the best set seen; kept is the share of our
+  // route that the router stays on.
+  async function handoffPoints(coords, stops, routeVia, { max = 9, rounds = 3, spacedKm = 8 } = {}) {
+    const s = sampleLine(coords, SAMPLE);
+    const plain = list => list.map(({ lat, lon }) => ({ lat, lon }));
+    let pts = placeAlong(s, stops.slice(0, max));
+    const add = extra => {
+      const fresh = extra.filter(g => pts.every(x => Math.abs(x.i - g.i) * SAMPLE > 300)).slice(0, max - pts.length);
+      pts = [...pts, ...fresh].sort((x, y) => x.i - y.i);
+      return fresh.length;
+    };
+    const km = (s.length * SAMPLE) / 1000;
+    add(placeAlong(s, spacedPoints(coords, Math.min(5, Math.floor(km / spacedKm), max - pts.length))));
+    let best = null;
+    for (let round = 0; round < rounds; round++) {
+      const driven = await routeVia(plain(pts));
+      const runs = strays(s, driven);
+      const kept = 1 - runs.reduce((n, [a, b]) => n + b - a, 0) / s.length;
+      if (!best || kept > best.kept) best = { points: plain(pts), kept };
+      if (!runs.length || pts.length >= max) break;
+      runs.sort((x, y) => (y[1] - y[0]) - (x[1] - x[0]));
+      if (!add(runs.map(([a, b]) => { const i = (a + b) >> 1; return { i, lon: s[i][0], lat: s[i][1] }; }))) break;
+    }
+    return best;
+  }
+
   const api = {
+    kmInBox, scoreDrive, spacedPoints, handoffPoints,
     distM, lineLengthM, sampleLine, decodePolyline6, overlapKm, addCells,
     GreenIndex, buildCorridorQuery, legStats, selfOverlapKm, encodePolyline6, spurJunction, spurKms, turnDegPerKm, curviness, chooseLegs, combine, corridorPoints,
   };

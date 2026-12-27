@@ -1402,10 +1402,6 @@
   // no-highway route and its alternatives, and routes passing through nearby
   // parks, reserves and forests (loops through them for round trips).
   const GREEN_AREA_CATS = ['national_park', 'nature_reserve', 'park'];
-  const CLASS_GROUP = {
-    motorway: 'highway', trunk: 'highway', primary: 'main',
-    secondary: 'small', tertiary: 'small', unclassified: 'small',
-  }; // everything else (residential, service, …) is 'local'
   const MIX = [
     { key: 'small', label: 'Country & minor roads', color: '#1f6f43' },
     { key: 'main', label: 'State & main roads', color: '#e9a23b' },
@@ -1417,6 +1413,9 @@
     const legs = S.osrmLegOptions(route);
     const o = legs.length === 1 ? legs[0]
       : { source: 'osrm', coords: route.geometry.coordinates, duration: route.duration, distance: route.distance, leg: route.legs[0] };
+    // OSRM doesn't say which roads are highways, but interstate numbers do.
+    const interstateM = (route.legs || []).flatMap(l => l.steps || []).reduce((s, st) => s + (/\bI[ -]?\d/.test(st.ref || '') ? st.distance : 0), 0);
+    if (interstateM) o.hwKm = interstateM / 1000;
     const byName = {};
     for (const st of (route.legs[0] && route.legs[0].steps) || []) {
       const n = st.ref || st.name;
@@ -1453,15 +1452,6 @@
     const lon2 = lon1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(lat1), Math.cos(d) - Math.sin(lat1) * Math.sin(lat2));
     return { lat: lat2 / r, lon: lon2 / r };
   }
-  function kmInBox(coords, bb) {
-    const [w, s, e, n] = bb;
-    const isIn = ([x, y]) => x >= w && x <= e && y >= s && y <= n;
-    let m = 0;
-    for (let i = 1; i < coords.length; i++) {
-      if (isIn(coords[i]) && isIn(coords[i - 1])) m += Roads.distM(coords[i - 1], coords[i]);
-    }
-    return m / 1000;
-  }
   const areaWorth = a => Math.sqrt(Math.min(a.areaKm2 || 1, 100)) * (a.category === 'forest' || a.category === 'national_park' ? 1.3 : 1);
 
   async function greenAreas(p, radius, signal) {
@@ -1485,7 +1475,7 @@
     const cands = [];
     // Keep only the areas the route really drives inside (a via can snap to a road outside).
     const add = (o, through, label) => {
-      if (o && o.coords && o.coords.length > 1) cands.push({ o, vias: through, through: through.filter(a => kmInBox(o.coords, a.bb) >= 0.3), label });
+      if (o && o.coords && o.coords.length > 1) cands.push({ o, vias: through, through: through.filter(a => Roads.kmInBox(o.coords, a.bb) >= 0.3), label });
     };
     const tryRoute = async (pts, through, label, alternates = 0) => {
       try {
@@ -1694,7 +1684,7 @@
       greenIndex.addBoxes(areas.map(c => ({ id: c.id, bbox: c.bb })));
       fetchGreen(cands.map(c => c.o.coords));
       progress(70, 'Comparing road types and greenery…', 95);
-      const prelim = cands.map(c => ({ c, v: scoreDrive(c, { style, fastDur, budget: p.budget, round, areas }).value }))
+      const prelim = cands.map(c => ({ c, v: Roads.scoreDrive(c, { style, fastDur, budget: p.budget, round, areas }, greenIndex).value }))
         .sort((x, y) => y.v - x.v).slice(0, 5);
       await Promise.all([
         ...prelim.map(({ c }) => S.roadClasses(mode, c.o.coords, { signal })
@@ -1725,41 +1715,8 @@
     };
   }
 
-  // Score one candidate route. Green and small-road km earn points; highway km,
-  // re-driven road and (for one-way trips) extra minutes cost points.
-  function scoreDrive(c, { style, fastDur, round, areas }) {
-    const o = c.o;
-    const km = o.distance / 1000;
-    const mix = { highway: 0, main: 0, small: 0, local: 0 };
-    if (c.classes) {
-      const total = Object.values(c.classes).reduce((s, v) => s + v, 0) || 1;
-      for (const [k, v] of Object.entries(c.classes)) mix[CLASS_GROUP[k] || 'local'] += (v / total) * km;
-    } else {
-      // Before road classes arrive: motorway flags if we have them, else guess from speed.
-      const avg = (o.distance / Math.max(o.duration, 1)) * 3.6;
-      mix.highway = o.hwKm != null ? o.hwKm : km * Math.min(1, Math.max(0, (avg - 70) / 30));
-      mix.main = km - mix.highway;
-    }
-    const st = Roads.legStats(o.coords, greenIndex.hasData ? greenIndex : null, null);
-    const greenKm = greenIndex.hasData ? st.greenKm
-      : Math.min(km, areas.reduce((s, a) => s + kmInBox(o.coords, a.bb), 0) * 0.8);
-    const retracedKm = Roads.selfOverlapKm(o.coords);
-    const extraMin = round ? 0 : Math.max(0, o.duration - fastDur) / 60;
-    const w = style || { timeWeight: 1e6, quietWeight: 0, hwWeight: 0 };
-    // A loop is driven for its own sake: greenery counts double, and busy
-    // town arterials (which a loop from a city mostly is otherwise) count little.
-    const gW = round ? 2 : 1, mainW = round ? 0.1 : 0.25, localW = round ? 0 : 0.1;
-    const value = greenKm * gW + mix.small * 0.6 + mix.main * mainW + mix.local * localW + km * st.curvy * w.quietWeight
-      - mix.highway * w.hwWeight - retracedKm * 3 - extraMin * w.timeWeight;
-    c.stats = {
-      km, mix, greenKm, greenPct: km ? greenKm / km : 0, hasGreen: greenIndex.hasData || areas.length > 0,
-      hwKm: mix.highway, classesKnown: !!c.classes, retracedKm, curvy: st.curvy, spurs: [],
-    };
-    return { value };
-  }
-
   function chooseDrive(cands, ctx) {
-    const scored = cands.map(c => ({ c, v: scoreDrive(c, ctx).value }));
+    const scored = cands.map(c => ({ c, v: Roads.scoreDrive(c, ctx, greenIndex).value }));
     const fits = scored.filter(x => x.c.o.duration <= ctx.budget * 1.02);
     const pool = fits.length ? fits : [scored.reduce((a, b) => (a.c.o.duration <= b.c.o.duration ? a : b))];
     return pool.reduce((a, b) => (b.v > a.v ? b : a));
@@ -1775,7 +1732,7 @@
   }
   function driveOptions(cands, ctx, best) {
     // Options must fit the time and mostly not double back.
-    const scored = cands.map(c => ({ c, v: scoreDrive(c, ctx).value }))
+    const scored = cands.map(c => ({ c, v: Roads.scoreDrive(c, ctx, greenIndex).value }))
       .filter(x => x.c === best || (x.c.o.duration <= ctx.budget * 1.02 && x.c.stats.retracedKm <= Math.max(1.5, x.c.stats.km * 0.08)));
     const out = [{ c: best, tag: 'Recommended' }];
     const add = (x, tag) => {
@@ -2002,6 +1959,7 @@
     renderTimeline();
     renderDirections();
     renderNearby();
+    prepareHandoff(p);
     $('results').classList.remove('hidden');
     $('empty').classList.add('hidden');
     $('panel').classList.remove('collapsed');
@@ -2090,8 +2048,7 @@
     else if (p.stops.length) badges.push(`<span class="badge">${fmtDur(p.budget - total)} to spare</span>`);
     $('sum-badges').innerHTML = badges.join('');
 
-    $('act-gmaps').href = gmapsLink();
-    $('act-gmaps').title = p.stops.length > 9 ? 'Google Maps links carry only the first 9 stops' : 'Open this route in Google Maps';
+    syncGmaps();
   }
 
   function renderDriveSummary(p, total, pct) {
@@ -2120,8 +2077,7 @@
         <div class="road-mix-legend">${parts.map(m => `<span><i style="background:${m.color}"></i>${Math.round(m.pct)}% ${m.label.toLowerCase()}</span>`).join('')}</div>`;
     } else $('road-mix-wrap').innerHTML = '';
 
-    $('act-gmaps').href = gmapsLink();
-    $('act-gmaps').title = 'Open in Google Maps (waypoints keep it on these roads)';
+    syncGmaps();
   }
 
   function routeName(c) {
@@ -2142,7 +2098,8 @@
       const extra = !p.round && p.direct.duration ? c.o.duration - p.direct.duration : 0;
       const facts = [
         st.hasGreen ? `🌲 ${Math.round(st.greenPct * 100)}% green` : '',
-        st.hwKm < 0.3 ? 'no highways' : `${fmtDist(st.hwKm * 1000)} highway`,
+        // Only say "no highways" when the road types are known, not guessed.
+        st.hwKm < 0.3 ? (st.classesKnown || c.o.source === 'valhalla' ? 'no highways' : '') : `${fmtDist(st.hwKm * 1000)} highway`,
         extra > 60 ? `+${fmtDur(extra)}` : '',
       ].filter(Boolean).join(' · ');
       return `<button type="button" class="ropt${sel ? ' selected' : ''}" data-i="${i}" aria-pressed="${sel}">
@@ -2463,21 +2420,50 @@
   });
 
   // ---------- export & share ----------
+  // Work out, in the background, which points keep Google Maps on this route
+  // (its limit is 9): ask a router what it would drive, and add points where it
+  // strays. Until that's done, or if it fails, the link uses evenly spaced points.
+  function syncGmaps() {
+    const p = state.plan, h = p.route.handoff;
+    $('act-gmaps').href = gmapsLink();
+    $('act-gmaps').title = p.stops.length > 9 ? 'Google Maps links carry only the first 9 stops'
+      : h ? `Open in Google Maps. ${h.points.length} points along the way keep it on these roads (checked: about ${Math.floor(h.kept * 100)}% of the route).`
+        : 'Open in Google Maps, with points along the way to keep it on these roads';
+  }
+  let handoffTimer = null, handoffCtrl = null;
+  function prepareHandoff(p) {
+    clearTimeout(handoffTimer);
+    if (handoffCtrl) handoffCtrl.abort();
+    const route = p.route;
+    if (route.handoff || route.geometry.coordinates.length < 2) return;
+    // A short wait, so flicking between route options doesn't send requests.
+    handoffTimer = setTimeout(async () => {
+      const ctrl = handoffCtrl = new AbortController();
+      try {
+        const best = await Roads.handoffPoints(route.geometry.coordinates, p.stops, async pts => {
+          const r = await S.route(p.mode, [p.start, ...pts, p.end], { signal: ctrl.signal, timeout: 10000 });
+          return r.geometry.coordinates;
+        });
+        if (!best) return;
+        route.handoff = best;
+        if (state.plan === p && p.route === route) syncGmaps();
+      } catch (e) {
+        if (!ctrl.signal.aborted) console.warn('Google Maps points not refined', e);
+      }
+    }, 1500);
+  }
+
   function gmapsLink() {
     const p = state.plan;
     const ll = x => `${(+x.lat).toFixed(6)},${(+x.lon).toFixed(6)}`;
     const params = new URLSearchParams({ api: '1', origin: ll(p.start), destination: ll(p.end), travelmode: GMAPS_MODE[p.mode] });
-    if (p.drive) {
-      // Points spread along the route keep Google on these roads (max 9 waypoints).
-      const cs = p.route.geometry.coordinates;
-      const n = Math.min(8, Math.max(0, Math.floor(p.route.distance / 3000)));
-      const wps = [];
-      for (let k = 1; k <= n; k++) {
-        const [lon, lat] = cs[Math.round((k / (n + 1)) * (cs.length - 1))];
-        wps.push(ll({ lat, lon }));
-      }
-      if (wps.length) params.set('waypoints', wps.join('|'));
-    } else if (p.stops.length) params.set('waypoints', p.stops.slice(0, 9).map(ll).join('|'));
+    const n = Math.min(8, Math.floor(p.route.distance / 3000));
+    const wps = p.route.handoff ? p.route.handoff.points
+      : p.stops.length ? p.stops.slice(0, 9) : Roads.spacedPoints(p.route.geometry.coordinates, n);
+    if (wps.length) params.set('waypoints', wps.map(ll).join('|'));
+    // A highway-free drive: tell Google to stay off them between the points too.
+    const rs = p.roadStats;
+    if (p.drive && p.mode === 'driving' && rs.classesKnown && rs.hwKm < 0.3) params.set('avoid', 'highways');
     return `https://www.google.com/maps/dir/?${params}`;
   }
 

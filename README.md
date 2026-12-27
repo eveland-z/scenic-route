@@ -37,7 +37,9 @@ over **HTTPS**, which any free static host gives you. The app is just these file
 
 In the home-screen app:
 - "Your location" works (HTTPS is required for it).
-- **Start in Google Maps** opens the Google Maps app, with points along the route so it keeps to these roads.
+- **Start in Google Maps** opens the Google Maps app, with up to 9 points along the route so it keeps to
+  these roads. The app checks the points against a real router first and adds more where it would stray.
+  (Google supports only 3 points in a phone's *browser*, so have the Google Maps app installed.)
 - **Share** and **GPX** use the iPhone share sheet (send the link; save the GPX to Files or open it
   in a GPS app such as Gaia GPS or OsmAnd).
 - The interface opens without a connection, but planning a route needs one.
@@ -158,6 +160,12 @@ Shortcut: press `/` to jump to the destination box.
 The route appears after at most ~8 s of waiting for land-cover data; if the data arrives later,
 the legs are re-picked in place ("Switched to greener roads").
 
+## Tests
+
+Start the app with the launcher, then open <http://localhost:8765/tests/>. The page checks the route
+scoring, the Google Maps points and stop ordering against sample routes. It needs no internet and
+makes no requests to the map servers.
+
 ## Files
 
 | File | What it does |
@@ -166,11 +174,11 @@ the legs are re-picked in place ("Switched to greener roads").
 | `styles.css` | All styling (desktop panel + mobile bottom sheet) |
 | `manifest.webmanifest`, `icons/` | Home-screen app name, colours and icons |
 | `sw.js` | Service worker: caches the app's own files so it opens offline |
-| `tiles.js` | Reads OpenFreeMap vector tiles: parks, woods, water for planning |
 | `roads.js` | Pure logic: road scoring (green/water land cover, winding, backtracking), leg choice |
 | `planner.js` | Pure logic: categories & scoring, candidate filtering, stop selection, sunrise/sunset, direction wording. No network or DOM. |
 | `services.js` | Network: Photon search, OSRM routing/table, with timeouts |
 | `tiles.js` | Map data: decodes OpenFreeMap vector tiles into parks, land cover and scenic stops |
+| `tests/` | Browser test page for the pure logic, with a recorded sample route |
 | `app.js` | UI: map, search boxes, planning flow, rendering, sharing/export |
 
 ## Services used (all free, please be gentle)
@@ -181,8 +189,8 @@ the legs are re-picked in place ("Switched to greener roads").
 - Routing: [routing.openstreetmap.de](https://routing.openstreetmap.de) (OSRM, fastest roads and travel-time tables)
   and [valhalla1.openstreetmap.de](https://valhalla1.openstreetmap.de) (Valhalla, quiet roads; rate-limited to ~1 request/s)
 - Parks, forests, roadside land cover and scenic stops: [OpenFreeMap](https://openfreemap.org) vector tiles
-  (OpenMapTiles schema, read in `tiles.js`). Served from a CDN with no rate limit, so route
-  the app doesn't use Overpass at all. Unnamed parks and woods on the chosen route are named with
+  (OpenMapTiles schema, read in `tiles.js`). Served from a CDN with no rate limit; the
+  app doesn't use Overpass at all. Unnamed parks and woods on the chosen route are named with
   a Photon reverse lookup.
 - Waterfalls: tiles have no waterfall points, so they come from
   [Wikidata](https://query.wikidata.org) (one query for the trip area, exact positions and
@@ -197,8 +205,9 @@ provider (Mapbox, Google, GraphHopper) and put the keys behind a small backend.
 
 ## Ideas for next steps
 
-- Colour the route line by how green each stretch is
-- Use OSM `scenic=yes` road tags as an extra signal
+- Favour roads where people take scenic photos (geotagged photos on Wikimedia Commons), with cities discounted
+- Reshape a route by dragging the line
+- A backup for the public Valhalla server
+- Use OSM `scenic=yes` road tags as an extra signal (not in the map tiles; needs another source)
 - Elevation profile for bike and walk routes
-- Photos in popups (Wikimedia Commons via the `wikidata`/`image` tags)
-- Package as an installable PWA with offline caching
+- Photos in popups
