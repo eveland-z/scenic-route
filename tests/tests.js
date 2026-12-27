@@ -151,6 +151,63 @@
     ok(v(withLoop, true) > v(straight, true), 'a round trip may loop');
   });
 
+  // --- scenic byways ---
+  const enc5 = c => R.encodePolyline6(c.map(([x, y]) => [x / 10, y / 10]));
+  const box = { west: -83, south: 35, east: -82, north: 36 };
+  const byway = (coords, name, scenic = true) => {
+    const xs = coords.map(c => c[0]), ys = coords.map(c => c[1]);
+    return { name, scenic, bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], lines: [enc5(coords)] };
+  };
+  test('byways: km driven on one are counted, a crossing is not', () => {
+    const ix = new R.BywayIndex([byway(line([4000, 5000], [16000, 5000]), 'Ridge'), byway(line([10000, -3000], [10000, 9000]), 'Crossing')], box);
+    const on = ix.along(north);
+    ok(on.length === 1 && on[0].name === 'Ridge', JSON.stringify(on));
+    near(on[0].km, 12, 0.4);
+    ok(ix.along(straight).length === 0);
+  });
+  test('byways: leaves at the turning for the destination, not beyond it', () => {
+    const ix = new R.BywayIndex([byway(line([0, 3000], [40000, 3000]), 'Long')], box);
+    const [a, b] = [at(0, 0), at(20000, 0)].map(([lon, lat]) => ({ lon, lat }));
+    const [[p, q]] = R.overlookAims(ix.chains(), a, b, { speed: 20, budget: 7200 });
+    ok(R.distM([q.lon, q.lat], [b.lon, b.lat]) < 4500 && R.distM([p.lon, p.lat], [a.lon, a.lat]) < 4500);
+  });
+  test('byways: a second try aims further inside the same stretch', () => {
+    const spots = Array.from({ length: 9 }, (_, k) => spot(k * 2500, 0, 'm' + k));
+    const [a, b] = [at(0, -500), at(20000, -500)].map(([lon, lat]) => ({ lon, lat }));
+    const [aim] = R.overlookAims([{ spots }], a, b, { speed: 20, budget: 7200 });
+    ok(aim.inner.length === 2 && aim.inner.every(v => aim.indexOf(v) < 0), aim.inner.map(v => v.name).join());
+  });
+  test('byways: far-away ones are left out', () => {
+    ok(new R.BywayIndex([{ ...byway(straight, 'Far'), bbox: [-120, 40, -119, 41] }], box).byways.length === 0);
+  });
+  test('byways: scenic ones earn full points, historic ones half', () => {
+    const v = scenic => R.scoreDrive(drive(north, { secondary: 30 }, 30), { ...ctx, byways: scenic == null ? null : new R.BywayIndex([byway(line([4000, 5000], [16000, 5000]), 'Ridge', scenic)], box) }, none).value;
+    near(v(true) - v(null), 12, 0.5);
+    near(v(false) - v(null), 6, 0.3);
+  });
+  test('byways: a highway beside the old road earns nothing', () => {
+    const ix = new R.BywayIndex([byway(line([0, 40], [20000, 40]), 'Old Road')], box);
+    const hw = drive(straight, { motorway: 20 }, 15), old = drive(straight, { secondary: 20 }, 25);
+    R.scoreDrive(hw, { ...ctx, byways: ix }, none);
+    R.scoreDrive(old, { ...ctx, byways: ix }, none);
+    ok(hw.stats.byways.length === 0 && old.stats.byways.length === 1);
+  });
+  test('byways: aims for the byway, and only once for the same stretch', () => {
+    const ix = new R.BywayIndex([byway(line([4000, 5000], [16000, 5000]), 'Ridge')], box);
+    const [a, b] = [straight[0], straight[1]].map(([lon, lat]) => ({ lon, lat }));
+    const aims = R.overlookAims([...ix.chains(), ...ix.chains()], a, b, { speed: 14, budget: 7200 });
+    ok(aims.length === 1 && aims[0].every(p => p.name === 'Ridge'));
+  });
+  const file = await fetch('../data/byways.json').then(r => r.json());
+  test('byways file: complete, and lines decode to their own boxes', () => {
+    ok(file.byways.length > 150, `${file.byways.length} byways`);
+    for (const b of file.byways) for (const l of b.lines) for (const [x, y] of R.decodePolyline6(l).map(p => [p[0] * 10, p[1] * 10])) {
+      if (x < b.bbox[0] - 0.01 || x > b.bbox[2] + 0.01 || y < b.bbox[1] - 0.01 || y > b.bbox[3] + 0.01) throw new Error(`${b.name} ${x},${y}`);
+    }
+    ok(['Blue Ridge Parkway', 'Skyline Drive', 'Cherohala Skyway'].every(n => file.byways.some(b => b.name === n && b.scenic)));
+  });
+  test('byways file: the recorded ordinary route is not on one', () => ok(new R.BywayIndex(file.byways, box).along(quiet).length === 0));
+
   // --- colouring the line ---
   test('colouring: woods are found where they are', () => {
     const g = new R.GreenIndex();

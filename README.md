@@ -77,6 +77,9 @@ change the list of app files) so phones pick up the new version.
 - **Roads** (Preferences): *Scenic* (avoid highways hard), *Balanced* (smaller roads when cheap), *Fastest*.
 - **Avoid unpaved roads / Avoid tolls** (Preferences, driving only): keeps off gravel and dirt unless it's
   the only way there, and off toll roads. Unpaved miles and tolls are shown on the route either way.
+- **Scenic byways** (US): knows the National Scenic Byways and All-American Roads. Routes are tried along
+  the ones in reach, each mile on one earns points, and the route shows how far you drive on it. Byways
+  chosen for history rather than scenery count half. State-designated byways aren't included.
 - **Overlooks**: routes are steered along roads with a chain of mapped overlooks (parkways, ridge roads),
   and each one beside the road earns points. (Geotagged photo density was tested for this and dropped:
   on Wikimedia Commons the Blue Ridge Parkway scored the same as I-40.)
@@ -124,7 +127,7 @@ Shortcut: press `/` to jump to the destination box.
    Routes that double back for over 10% of the drive win only if there is nothing else.
 3. For the best few, look up the road class of every stretch (Valhalla `trace_attributes`) and
    measure greenery from OpenStreetMap land cover along the route.
-4. Score: + overlooks beside the road, + green km, + country/minor road km, + some for state roads and winding roads;
+4. Score: + designated byways, + overlooks beside the road, + green km, + country/minor road km, + some for state roads and winding roads;
    − highway km (heavily on *Scenic*), − road driven twice, − loops that come back
    to the same spot on the way to somewhere else, − extra minutes. Pick the best that
    fits your time. If land-cover data arrives late, re-score and switch ("Switched to a greener route").
@@ -192,6 +195,7 @@ makes no requests to the map servers.
 | `services.js` | Network: Photon search, OSRM routing/table, with timeouts |
 | `tiles.js` | Map data: decodes OpenFreeMap vector tiles into parks, land cover and scenic stops |
 | `drives.js` | Pure logic: packs a planned trip for storage and back |
+| `data/byways.json` | Scenic byway lines, built by `tools/build_byways.py` from FHWA data |
 | `tests/` | Browser test page for the pure logic, with a recorded sample route |
 | `app.js` | UI: map, search boxes, planning flow, rendering, sharing/export |
 
@@ -210,6 +214,8 @@ makes no requests to the map servers.
   [Wikidata](https://query.wikidata.org) (one query for the trip area, exact positions and
   Wikipedia links), plus places in the tiles named for one: attractions called "… Falls", and
   "… Falls Parking / Overlook / Viewing Platform / Trailhead"
+- Scenic byways: [America's Byways](https://fhwaapps.fhwa.dot.gov/bywaysp/), Federal Highway Administration
+  (public domain). It ships with the app, so no server is asked.
 - "Notable" places: [Wikipedia API](https://en.wikipedia.org/w/api.php), names looked up 50 at
   a time and matched only if the article's coordinates are near the place
 

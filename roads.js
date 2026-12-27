@@ -39,6 +39,7 @@
   }
 
   // Valhalla shapes are Google-style polylines with 6 decimal places.
+  const decodePolyline5 = str => decodePolyline6(str).map(([x, y]) => [x * 10, y * 10]);
   function decodePolyline6(str) {
     const coords = [];
     let index = 0, lat = 0, lon = 0;
@@ -545,7 +546,7 @@ out geom;`;
   }
   // Score one candidate route. Green and small-road km earn points; highway km,
   // re-driven road and (for one-way trips) extra minutes cost points.
-  function scoreDrive(c, { style, fastDur, round, areas, avoid = {}, overlooks = [] }, greenIndex) {
+  function scoreDrive(c, { style, fastDur, round, areas, avoid = {}, overlooks = [], byways = null }, greenIndex) {
     const o = c.o;
     const km = o.distance / 1000;
     const mix = { highway: 0, main: 0, small: 0, local: 0 };
@@ -563,6 +564,12 @@ out geom;`;
       : Math.min(km, areas.reduce((s, a) => s + kmInBox(o.coords, a.bb), 0) * 0.8);
     const retracedKm = selfOverlapKm(o.coords);
     if (o.seenFrom !== overlooks) { o.seen = overlooksBeside(o.coords, overlooks); o.seenFrom = overlooks; }
+    if (o.onFrom !== byways) { o.on = byways ? byways.along(o.coords) : []; o.onFrom = byways; }
+    // A highway often runs right beside the old scenic road: its km can't count as byway.
+    const onKm = o.on.reduce((s, b) => s + b.km, 0);
+    const real = onKm ? Math.min(1, Math.max(0, km - mix.highway) / onKm) : 0;
+    const on = o.on.map(b => ({ ...b, km: b.km * real })).filter(b => b.km >= 0.6);
+    const bywayPts = on.reduce((s, b) => s + b.km * (b.scenic ? 1 : 0.5), 0);
     if (o.loopKm == null) o.loopKm = loopKm(o.coords);
     const looped = round ? 0 : o.loopKm;
     const extraMin = round ? 0 : Math.max(0, o.duration - fastDur) / 60;
@@ -572,14 +579,16 @@ out geom;`;
     const gW = round ? 2 : 1, mainW = round ? 0.1 : 0.25, localW = round ? 0 : 0.1;
     const value = greenKm * gW + mix.small * 0.6 + mix.main * mainW + mix.local * localW + km * st.curvy * w.quietWeight
       - mix.highway * w.hwWeight - retracedKm * 3 - extraMin * w.timeWeight
-      // An overlook is worth about 2 km of woods. A loop costs all it could earn.
-      + (style ? o.seen.length * 2 - looped * 2 : 0)
+      // An overlook is worth about 2 km of woods, a km of scenic byway 1 (historic: half).
+      // A loop costs all it could earn.
+      + (style ? o.seen.length * 2 + bywayPts - looped * 2 : 0)
       // Things you asked to avoid: heavy enough that such a road wins only when nothing else fits.
       - (avoid.unpaved ? (o.unpavedKm || 0) * 8 : 0) - (avoid.tolls && o.tollKm ? 10 + o.tollKm * 4 : 0);
     c.stats = {
       km, mix, greenKm, greenPct: km ? greenKm / km : 0, hasGreen: greenIndex.hasData || areas.length > 0,
       hwKm: mix.highway, classesKnown: !!c.classes, unpavedKm: o.unpavedKm, tollKm: o.tollKm,
-      loopKm: looped, overlooks: o.seen.map(v => v.name), retracedKm, curvy: st.curvy, spurs: [],
+      loopKm: looped, overlooks: o.seen.map(v => v.name),
+      byways: on.map(({ name, km: k }) => ({ name, km: k })), retracedKm, curvy: st.curvy, spurs: [],
     };
     return { value };
   }
@@ -608,6 +617,88 @@ out geom;`;
     return out;
   }
 
+  // ---------- designated scenic byways ----------
+  // The byways of data/byways.json near a trip, ready for fast "am I on one?" checks.
+  const B_CELL = 0.004;
+  const BYWAY_M = 70; // the stored lines are within ~45 m of the road
+  class BywayIndex {
+    constructor(byways, box) { // box: { west, south, east, north }
+      this.cells = new Map();
+      this.byways = [];
+      const pad = 0.01;
+      const inBox = ([x, y]) => x > box.west - pad && x < box.east + pad && y > box.south - pad && y < box.north + pad;
+      for (const b of byways) {
+        const [w, s, e, n] = b.bbox;
+        if (w > box.east || e < box.west || s > box.north || n < box.south) continue;
+        const spots = [];
+        let any = false;
+        for (const str of b.lines) {
+          const line = decodePolyline5(str);
+          let since = Infinity;
+          for (let i = 1; i < line.length; i++) {
+            const p = line[i - 1], q = line[i];
+            const d = distM(p, q), steps = Math.max(1, Math.ceil(d / 250));
+            const keys = new Set();
+            for (let k = 0; k <= steps; k++) {
+              const pt = [p[0] + ((q[0] - p[0]) * k) / steps, p[1] + ((q[1] - p[1]) * k) / steps];
+              // Points to aim at, about every 2.5 km.
+              if (k) since += d / steps;
+              if (since > 2500 && inBox(pt)) { spots.push({ lon: pt[0], lat: pt[1], name: b.name }); since = 0; }
+              if (inBox(pt)) keys.add(`${Math.floor(pt[0] / B_CELL)}:${Math.floor(pt[1] / B_CELL)}`);
+            }
+            for (const key of keys) {
+              if (!this.cells.has(key)) this.cells.set(key, []);
+              this.cells.get(key).push([p, q, this.byways.length]);
+              any = true;
+            }
+          }
+        }
+        if (any) this.byways.push({ name: b.name, scenic: b.scenic, spots });
+      }
+    }
+
+    at(p) { // -> number of the byway this point is on, or -1
+      const cx = Math.floor(p[0] / B_CELL), cy = Math.floor(p[1] / B_CELL);
+      const k = Math.cos(p[1] * rad);
+      let best = BYWAY_M, found = -1;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        for (const [a, b, n] of this.cells.get(`${cx + dx}:${cy + dy}`) || []) {
+          const vx = (b[0] - a[0]) * k, vy = b[1] - a[1], wx = (p[0] - a[0]) * k, wy = p[1] - a[1];
+          const len2 = vx * vx + vy * vy;
+          const t = len2 ? Math.max(0, Math.min(1, (wx * vx + wy * vy) / len2)) : 0;
+          const d = Math.hypot(wx - t * vx, wy - t * vy) * rad * R;
+          if (d < best) { best = d; found = n; }
+        }
+      }
+      return found;
+    }
+
+    // km of a route on each byway: [{ name, scenic, km }], longest first.
+    // Runs under 600 m are only crossings.
+    along(coords) {
+      if (!this.byways.length) return [];
+      const km = new Map();
+      let cur = -1, run = 0;
+      const close = () => { if (cur >= 0 && run >= 6) km.set(cur, (km.get(cur) || 0) + run / 10); };
+      for (const p of sampleLine(coords, 100)) {
+        const n = this.at(p);
+        if (n === cur) { run++; continue; }
+        close();
+        cur = n; run = 1;
+      }
+      close();
+      return [...km].map(([n, v]) => ({ name: this.byways[n].name, scenic: this.byways[n].scenic, km: v })).sort((a, b) => b.km - a.km);
+    }
+
+    // Each byway as a chain of points, for overlookAims.
+    chains() {
+      return this.byways.filter(b => b.spots.length > 1).map(b => {
+        const step = Math.ceil(b.spots.length / 40);
+        return { spots: b.spots.filter((_, i) => i % step === 0), worth: b.scenic ? 1 : 0.5 };
+      });
+    }
+  }
+
   // Chains of three or more overlooks, each within `linkM` of the next: the mark
   // of a scenic drive. -> [{ count, spots, ends }], ends = the two furthest apart.
   function overlookChains(spots, linkM = 3500) {
@@ -634,22 +725,43 @@ out geom;`;
     const d = (a, b) => distM([a.lon, a.lat], [b.lon, b.lat]);
     const brg = v => bearing([start.lon, start.lat], [v.lon, v.lat]);
     const found = [];
-    for (const { spots } of chains) {
+    for (const { spots, worth = 1 } of chains) {
       let best = null;
       for (const a of spots) for (const b of spots) {
         if (a === b) continue;
         const along = d(a, b);
-        const est = ((d(start, a) + along + d(b, end)) * 1.35) / speed;
+        const reach = d(start, a) + d(b, end);
+        // Scenic roads are rarely driven faster than about 70 km/h.
+        const est = (reach / speed + along / Math.min(speed, 19)) * 1.35;
         if (est > budget * 0.95) continue;
         let turn = Math.abs(brg(a) - brg(b));
         if (turn > 180) turn = 360 - turn;
-        // Metres of overlook road, less a little for metres spent getting there.
-        const value = along * (round ? Math.min(1, turn / 60) : 1) - 0.15 * (d(start, a) + d(b, end));
-        if (!best || value > best.value) best = { value, pair: [a, b] };
+        // Metres of scenic road less metres getting to and from it, so staying on
+        // past the best turning for the destination never pays.
+        const value = worth * along * (round ? Math.min(1, turn / 60) : 1) - 1.5 * reach;
+        if (!best || value > best.value) best = { value, pair: [a, b], spots };
       }
       if (best) found.push(best);
     }
-    return found.sort((x, y) => y.value - x.value).slice(0, max).map(x => x.pair);
+    // The overlooks of a byway and the byway itself often give the same stretch: keep one.
+    const out = [];
+    for (const { pair, spots } of found.sort((x, y) => y.value - x.value)) {
+      const same = out.some(([a, b]) => (d(a, pair[0]) < 4000 && d(b, pair[1]) < 4000) || (d(a, pair[1]) < 4000 && d(b, pair[0]) < 4000));
+      if (!same) out.push(Object.assign(pair, { inner: innerAims(spots, pair) }));
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+
+  // The same stretch aimed at from further inside: a quarter in from each end.
+  // Parkways have few exits, and a point just past one forces a drive to the next.
+  function innerAims(spots, [a, b]) {
+    const at = f => {
+      const p = [a.lon + (b.lon - a.lon) * f, a.lat + (b.lat - a.lat) * f];
+      return spots.reduce((m, v) => (distM([v.lon, v.lat], p) < distM([m.lon, m.lat], p) ? v : m));
+    };
+    const p = at(0.25), q = at(0.75);
+    return p === q ? [p] : [p, q];
   }
 
   // Drives a real share of itself twice.
@@ -772,7 +884,7 @@ out geom;`;
   }
 
   const api = {
-    kmInBox, scoreDrive, spacedPoints, handoffPoints, overlooksBeside, overlookChains, overlookAims, doublesBack, wayOut, joinOptions, loopKm,
+    kmInBox, scoreDrive, spacedPoints, handoffPoints, BywayIndex, overlooksBeside, overlookChains, overlookAims, doublesBack, wayOut, joinOptions, loopKm,
     distM, lineLengthM, sampleLine, decodePolyline6, overlapKm, addCells,
     GreenIndex, buildCorridorQuery, legStats, greenRuns, selfOverlapKm, encodePolyline6, spurJunction, spurKms, turnDegPerKm, curviness, chooseLegs, combine, corridorPoints,
   };

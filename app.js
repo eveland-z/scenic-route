@@ -1507,6 +1507,22 @@
     return all.filter(c => c.bb && c.areaKm2 >= 0.25 && c.areaKm2 <= 400);
   }
 
+  // Designated scenic byways (US only): a file that comes with the app, read once
+  // when a trip in the US is planned. Planning goes on without it.
+  let bywayFile = null;
+  async function bywaysNear(p, radius) {
+    const b = P.searchBBox(p.start, p.end, radius);
+    if (p.mode !== 'driving' || b.west > -66 || b.east < -170 || b.north < 24 || b.south > 72) return null;
+    try {
+      bywayFile = bywayFile || fetch('data/byways.json').then(r => { if (!r.ok) throw new Error(`byways.json: ${r.status}`); return r.json(); });
+      return new Roads.BywayIndex((await bywayFile).byways, b);
+    } catch (e) {
+      bywayFile = null; // try again next time
+      console.warn('Scenic byways unavailable', e);
+      return null;
+    }
+  }
+
   // Mapped viewpoints around the trip. Only a bonus: planning goes on without them.
   async function overlooksNear(p, radius, line, signal) {
     const bbox = snapBBox(P.searchBBox(p.start, p.end, radius));
@@ -1580,7 +1596,7 @@
     }
     const speed = fastest && fastest.duration > 120 ? Math.max(fastest.distance / fastest.duration, 1) : MODE_SPEED[mode];
 
-    let areas = [], overlooks = [];
+    let areas = [], overlooks = [], byways = null;
     if (style) {
       // 2. Quiet routes: no highways, plus alternatives.
       if (!round) {
@@ -1613,14 +1629,19 @@
           warnings.push(['info', 'Couldn’t load park and forest data (check your connection), so the route uses small roads but may miss green areas.', { label: 'Retry', run: () => runPlan() }]);
         }
         overlooks = await looking;
+        byways = await bywaysNear(p, radius);
       }
 
-      // Drives along a chain of overlooks (a parkway, a ridge road). Overlooks sit
+      // Drives along a scenic byway or a chain of overlooks (a parkway, a ridge road). Overlooks sit
       // on the scenic road itself, so aiming at them puts the route on it.
-      const aims = Roads.overlookAims(Roads.overlookChains(overlooks), start, end, { speed, budget: p.budget, round });
-      if (aims.length) progress(40, 'Trying roads with overlooks…', 60);
-      for (const [a, b] of aims) {
-        await tryRoute([start, { ...ptOf(a), through: true }, { ...ptOf(b), through: true }, end], [], 'overlooks');
+      const aims = Roads.overlookAims([...Roads.overlookChains(overlooks), ...(byways ? byways.chains() : [])], start, end, { speed, budget: p.budget, round, max: 4 });
+      if (aims.length) progress(40, 'Trying scenic byways and overlooks…', 60);
+      for (const aim of aims) {
+        const [a, b] = aim, { inner } = aim;
+        const pass = list => [start, ...list.map(v => ({ ...ptOf(v), through: true })), end];
+        const c = await tryRoute(pass([a, b]), [], 'scenic road');
+        const poor = c && !round && (c.o.duration > p.budget || Roads.loopKm(c.o.coords) > 3 || Roads.selfOverlapKm(c.o.coords) > 3);
+        if (poor && inner.some(v => !aim.includes(v))) await tryRoute(pass(inner), [], 'scenic road (inner)');
       }
 
       progress(45, 'Trying routes through green areas…', 80);
@@ -1798,7 +1819,7 @@
       greenIndex.addBoxes(areas.map(c => ({ id: c.id, bbox: c.bb })));
       fetchGreen(cands.map(c => c.o.coords));
       progress(70, 'Comparing road types and greenery…', 95);
-      const prelim = cands.map(c => ({ c, v: Roads.scoreDrive(c, { style, fastDur, budget: p.budget, round, areas, overlooks, avoid: avoiding(p) }, greenIndex).value }))
+      const prelim = cands.map(c => ({ c, v: Roads.scoreDrive(c, { style, fastDur, budget: p.budget, round, areas, overlooks, byways, avoid: avoiding(p) }, greenIndex).value }))
         .sort((x, y) => y.v - x.v).slice(0, 5);
       await Promise.all([
         ...prelim.map(({ c }) => S.roadClasses(mode, c.o.coords, { signal })
@@ -1811,7 +1832,7 @@
       try { learnRoads(cands[0], await S.roadClasses(mode, fastest.coords, { signal })); } catch (e) { if (signal.aborted) throw e; }
     }
 
-    const ctx = { style, fastDur, budget: p.budget, round, areas, overlooks, avoid: avoiding(p) };
+    const ctx = { style, fastDur, budget: p.budget, round, areas, overlooks, byways, avoid: avoiding(p) };
     const pick = chooseDrive(cands, ctx);
     const options = driveOptions(cands, ctx, pick.c);
     if (style && !round && pick.c.label === 'fastest' && pick.c.stats.hwKm > 1 && slack > 0) {
@@ -2213,6 +2234,7 @@
       if (rs.hwKm < 0.3) badges.push('<span class="badge good-soft">No highways</span>');
       else badges.push(`<span class="badge" title="Motorway or expressway, used only where there was no other way in your time">${fmtDist(rs.hwKm * 1000)} of highway</span>`);
     }
+    for (const b of (rs.byways || []).slice(0, 2)) badges.push(`<span class="badge good" title="A designated scenic byway (National Scenic Byway or All-American Road)">${fmtDist(b.km * 1000)} on ${esc(b.name)}</span>`);
     const seen = rs.overlooks || [];
     if (seen.length) badges.push(`<span class="badge good-soft" title="Beside the road: ${esc(seen.slice(0, 12).join(', '))}">⛰ ${seen.length} overlook${seen.length > 1 ? 's' : ''}</span>`);
     if (rs.curvy >= 0.3) badges.push('<span class="badge" title="Winding country roads">〰 Winding roads</span>');
@@ -2238,6 +2260,9 @@
   }
 
   function routeName(c) {
+    // A byway names the route if it's a real part of it.
+    const on = ((c.stats && c.stats.byways) || []).filter(b => b.km >= Math.max(3, c.stats.km * 0.15));
+    if (on.length) return `along ${on.slice(0, 2).map(b => b.name).join(' and ')}`;
     if (c.through && c.through.length) return `through ${c.through.map(a => a.name).join(', ')}`;
     if (c.o.via && c.o.via.length) return `via ${c.o.via.join(' and ')}`;
     return c.label === 'fastest' ? 'fastest roads' : 'smaller roads';
