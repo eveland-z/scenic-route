@@ -1507,20 +1507,27 @@
     return all.filter(c => c.bb && c.areaKm2 >= 0.25 && c.areaKm2 <= 400);
   }
 
-  // Designated scenic byways (US only): a file that comes with the app, read once
-  // when a trip in the US is planned. Planning goes on without it.
-  let bywayFile = null;
+  // Scenic byways (US only): files that come with the app, read once when a trip in
+  // the US is planned. National first, then states, then OpenStreetMap's scenic roads.
+  // Planning goes on without any that fail to load.
+  const BYWAY_FILES = ['byways', 'byways-states', 'byways-osm'];
+  const bywayFiles = {};
+  function bywayFile(name) {
+    bywayFiles[name] = bywayFiles[name] || fetch(`data/${name}.json`)
+      .then(r => { if (!r.ok) throw new Error(`${r.status}`); return r.json(); })
+      .then(d => d.byways)
+      .catch(e => {
+        delete bywayFiles[name]; // try again next time
+        console.warn(`Scenic roads unavailable: ${name}`, e);
+        return [];
+      });
+    return bywayFiles[name];
+  }
   async function bywaysNear(p, radius) {
     const b = P.searchBBox(p.start, p.end, radius);
     if (p.mode !== 'driving' || b.west > -66 || b.east < -170 || b.north < 24 || b.south > 72) return null;
-    try {
-      bywayFile = bywayFile || fetch('data/byways.json').then(r => { if (!r.ok) throw new Error(`byways.json: ${r.status}`); return r.json(); });
-      return new Roads.BywayIndex((await bywayFile).byways, b);
-    } catch (e) {
-      bywayFile = null; // try again next time
-      console.warn('Scenic byways unavailable', e);
-      return null;
-    }
+    const found = (await Promise.all(BYWAY_FILES.map(bywayFile))).flat();
+    return found.length ? new Roads.BywayIndex(found, b) : null;
   }
 
   // Mapped viewpoints around the trip. Only a bonus: planning goes on without them.
@@ -2234,7 +2241,7 @@
       if (rs.hwKm < 0.3) badges.push('<span class="badge good-soft">No highways</span>');
       else badges.push(`<span class="badge" title="Motorway or expressway, used only where there was no other way in your time">${fmtDist(rs.hwKm * 1000)} of highway</span>`);
     }
-    for (const b of (rs.byways || []).slice(0, 2)) badges.push(`<span class="badge good" title="A designated scenic byway (National Scenic Byway or All-American Road)">${fmtDist(b.km * 1000)} on ${esc(b.name)}</span>`);
+    for (const b of (rs.byways || []).slice(0, 2)) badges.push(`<span class="badge good" title="A scenic byway: national, state, or mapped as scenic">${fmtDist(b.km * 1000)} on ${esc(b.name)}</span>`);
     const seen = rs.overlooks || [];
     if (seen.length) badges.push(`<span class="badge good-soft" title="Beside the road: ${esc(seen.slice(0, 12).join(', '))}">⛰ ${seen.length} overlook${seen.length > 1 ? 's' : ''}</span>`);
     if (rs.curvy >= 0.3) badges.push('<span class="badge" title="Winding country roads">〰 Winding roads</span>');

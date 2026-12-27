@@ -136,4 +136,5 @@ def main():
     print(len(byways), 'byways,', sum(b['scenic'] for b in byways), 'scenic,', sum(len(b['lines']) for b in byways), 'lines')
 
 
-main()
+if __name__ == "__main__":
+    main()

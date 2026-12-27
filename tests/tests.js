@@ -206,6 +206,22 @@
     }
     ok(['Blue Ridge Parkway', 'Skyline Drive', 'Cherohala Skyway'].every(n => file.byways.some(b => b.name === n && b.scenic)));
   });
+  for (const name of ['byways-states', 'byways-osm']) {
+    const more = await fetch(`../data/${name}.json`).then(r => r.json());
+    test(`${name} file: credited, named, and lines decode to their own boxes`, () => {
+      ok(more.source && more.byways.length > 90, `${more.byways.length} roads`);
+      for (const b of more.byways) {
+        if (!b.name || /interstate|bypass/i.test(b.name) || /^[\d ]+$/.test(b.name)) throw new Error(`name: ${b.name}`);
+        for (const l of b.lines) for (const [x, y] of R.decodePolyline6(l).map(p => [p[0] * 10, p[1] * 10])) {
+          if (x < b.bbox[0] - 0.01 || x > b.bbox[2] + 0.01 || y < b.bbox[1] - 0.01 || y > b.bbox[3] + 0.01) throw new Error(`${b.name} ${x},${y}`);
+        }
+      }
+    });
+    if (name === 'byways-osm') test('byways-osm file: Tennessee is covered', () => {
+      const tn = more.byways.filter(b => b.state === 'Tennessee').map(b => b.name);
+      ok(['Foothills Parkway', 'Wears Valley Road', 'US 41 Tennessee River Gorge'].every(n => tn.includes(n)), tn.join());
+    });
+  }
   test('byways file: the recorded ordinary route is not on one', () => ok(new R.BywayIndex(file.byways, box).along(quiet).length === 0));
 
   // --- colouring the line ---

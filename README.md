@@ -77,9 +77,10 @@ change the list of app files) so phones pick up the new version.
 - **Roads** (Preferences): *Scenic* (avoid highways hard), *Balanced* (smaller roads when cheap), *Fastest*.
 - **Avoid unpaved roads / Avoid tolls** (Preferences, driving only): keeps off gravel and dirt unless it's
   the only way there, and off toll roads. Unpaved miles and tolls are shown on the route either way.
-- **Scenic byways** (US): knows the National Scenic Byways and All-American Roads. Routes are tried along
-  the ones in reach, each mile on one earns points, and the route shows how far you drive on it. Byways
-  chosen for history rather than scenery count half. State-designated byways aren't included.
+- **Scenic byways** (US): knows the National Scenic Byways and All-American Roads, plus about 490 state
+  and local scenic roads in 40 states. Routes are tried along the ones in reach, each mile on one earns points, and the route shows how far you drive on it. Byways
+  chosen for history rather than scenery count half. Nothing beyond the national byways
+  was found with clear reuse terms for AL, DE, IL, MO, ND, OK, RI, TX, VA and WY.
 - **Overlooks**: routes are steered along roads with a chain of mapped overlooks (parkways, ridge roads),
   and each one beside the road earns points. (Geotagged photo density was tested for this and dropped:
   on Wikimedia Commons the Blue Ridge Parkway scored the same as I-40.)
@@ -196,6 +197,7 @@ makes no requests to the map servers.
 | `tiles.js` | Map data: decodes OpenFreeMap vector tiles into parks, land cover and scenic stops |
 | `drives.js` | Pure logic: packs a planned trip for storage and back |
 | `data/byways.json` | Scenic byway lines, built by `tools/build_byways.py` from FHWA data |
+| `data/byways-states.json`, `data/byways-osm.json` | State and local scenic roads, built by `tools/build_state_byways.py` |
 | `tests/` | Browser test page for the pure logic, with a recorded sample route |
 | `app.js` | UI: map, search boxes, planning flow, rendering, sharing/export |
 
@@ -215,7 +217,14 @@ makes no requests to the map servers.
   Wikipedia links), plus places in the tiles named for one: attractions called "… Falls", and
   "… Falls Parking / Overlook / Viewing Platform / Trailhead"
 - Scenic byways: [America's Byways](https://fhwaapps.fhwa.dot.gov/bywaysp/), Federal Highway Administration
-  (public domain). It ships with the app, so no server is asked.
+  (public domain). It ships with the app, so no server is asked. State and local ones, simplified and without
+  what the national file has:
+  - State of Alaska, Department of Transportation & Public Facilities, [Scenic Byway](https://services.arcgis.com/r4A0V7UzH9fcLVvv/arcgis/rest/services/Scenic_Byway/FeatureServer) (December 2026);
+    Iowa DOT, [Scenic Byway](https://services.arcgis.com/8lRhdTsQyJpO52F1/arcgis/rest/services/Scenic_Byway_View/FeatureServer) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/));
+    Kentucky Transportation Cabinet; Louisiana DOTD; MassDOT; New Mexico DOT; Wisconsin DOT
+  - Everywhere else © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors: `data/byways-osm.json` is under the
+    [ODbL](https://opendatacommons.org/licenses/odbl/). For Tennessee it also has rural scenic highways listed in
+    Tenn. Code § 54-17-114 and the Walton Road Scenic Byway (approximate), traced along OpenStreetMap roads.
 - "Notable" places: [Wikipedia API](https://en.wikipedia.org/w/api.php), names looked up 50 at
   a time and matched only if the article's coordinates are near the place
 
