@@ -1,15 +1,19 @@
 # Scenic Route
 
-Give it a destination and the time you have, and it plans the most scenic way
-to get there: viewpoints, waterfalls, parks, nature reserves, beaches, lakes and
-peaks, fitted into your time budget.
+**Use it now: <https://eveland-z.github.io/scenic-route/>** (computer or phone, nothing to install)
 
-![Scenic Route screenshot](docs/screenshot.jpg)
+Give it a destination and the time you have, and it plans the most scenic drive there: small roads,
+scenic byways, parks and forests, with highways only when there's no other way in your time. It can also
+make a round trip, or add stops such as viewpoints, waterfalls and beaches.
+
+![A drive from Asheville to Waynesville along the Blue Ridge Parkway](docs/screenshot.jpg)
 
 No build step, no API keys. Plain HTML/CSS/JS with Leaflet and free
 OpenStreetMap-based services.
 
-## Run it
+## Run it on your own computer
+
+You only need this to change the app; otherwise use the [website](https://eveland-z.github.io/scenic-route/).
 
 **On Windows, double-click `Start Scenic Route.bat`.** It serves the folder and opens
 <http://localhost:8765> in your browser; keep its window open while you use the app.
@@ -26,14 +30,8 @@ Then open <http://localhost:8765>.
 
 ## Put it on your iPhone home screen
 
-It works as a home-screen app (full screen, its own icon, no Safari bars). It has to be served
-over **HTTPS**, which any free static host gives you. The app is just these files, with no build step:
-
-1. **Host it.** For example GitHub Pages: create a repository, upload all the files in this folder
-   (keep `icons/`, `manifest.webmanifest` and `sw.js`), then Settings → Pages → deploy from the
-   main branch. You get an address like `https://<you>.github.io/scenic-route/`.
-   Netlify Drop (drag the folder onto app.netlify.com/drop) or Cloudflare Pages work too.
-2. **On the iPhone**, open that address in Safari → Share → **Add to Home Screen**.
+It works as a home-screen app (full screen, its own icon, no Safari bars). In Safari, open
+<https://eveland-z.github.io/scenic-route/> → Share → **Add to Home Screen**.
 
 In the home-screen app:
 - "Your location" works (HTTPS is required for it).
@@ -43,6 +41,11 @@ In the home-screen app:
 - **Share** and **GPX** use the iPhone share sheet (send the link; save the GPX to Files or open it
   in a GPS app such as Gaia GPS or OsmAnd).
 - The interface opens without a connection, but planning a route needs one.
+
+### Publishing changes
+
+The website is GitHub Pages, served from the `main` branch: a push goes live after a minute or so. To host
+your own copy, put these files on any static host with HTTPS (needed for "Your location"); there's no build step.
 
 When you change the files, bump the `?v=` numbers in `index.html` (and `CACHE` in `sw.js` if you
 change the list of app files) so phones pick up the new version.
@@ -78,9 +81,10 @@ change the list of app files) so phones pick up the new version.
 - **Avoid unpaved roads / Avoid tolls** (Preferences, driving only): keeps off gravel and dirt unless it's
   the only way there, and off toll roads. Unpaved miles and tolls are shown on the route either way.
 - **Scenic byways** (US): knows the National Scenic Byways and All-American Roads, plus about 490 state
-  and local scenic roads in 40 states. Routes are tried along the ones in reach, each mile on one earns points, and the route shows how far you drive on it. Byways
-  chosen for history rather than scenery count half. Nothing beyond the national byways
-  was found with clear reuse terms for AL, DE, IL, MO, ND, OK, RI, TX, VA and WY.
+  and local scenic roads in 40 states. Routes are tried along the ones in reach, each mile on one earns
+  points, and the route shows how far you drive on it. Byways chosen for history rather than scenery count
+  half. Nothing beyond the national byways was found with clear reuse terms for AL, DE, IL, MO, ND, OK, RI,
+  TX, VA and WY.
 - **Overlooks**: routes are steered along roads with a chain of mapped overlooks (parkways, ridge roads),
   and each one beside the road earns points. (Geotagged photo density was tested for this and dropped:
   on Wikimedia Commons the Blue Ridge Parkway scored the same as I-40.)
@@ -106,7 +110,7 @@ change the list of app files) so phones pick up the new version.
 - **Map**: street, satellite and terrain styles; draggable start/end pins; right-click
   (long-press on phones) for "Directions from/to here"; locate-me; zoom-to-route
 - **Share link** (the whole trip is in the URL), **GPX export** for GPS apps, **Open in Google Maps**
-- **Phone layout**: bottom sheet
+- **Keeps working when the scenic router is down**: a backup plans the drive, and a note says so
 - **No busy map-data servers**: parks, land cover and scenic stops all come from vector map
   tiles on a CDN, plus a one-week local cache of scenic spots
 
@@ -116,6 +120,7 @@ Shortcut: press `/` to jump to the destination box.
 
 **Route-first (default).**
 1. Get the fastest route (OSRM; Valhalla if OSRM is down) as the time baseline.
+   Wherever Valhalla is named below, BRouter takes over if it doesn't answer.
 2. Build candidates with Valhalla set to avoid highways: the quiet route and its alternatives,
    routes passing *through* nearby parks, forests and reserves (one or two at a time), and for
    round trips, tours of two or three parks visited clockwise around the start, sized with real
@@ -123,12 +128,14 @@ Shortcut: press `/` to jump to the destination box.
    sized to your time. Parks reachable only the long way round are skipped, and a park that
    makes a loop come back the way it went (e.g. over a bridge) is dropped from later tours.
    If a park's centre is down a dead end, the route passes the junction instead.
-   Chains of three or more overlooks are tried too, joining and leaving at the overlooks themselves.
+   Scenic byways and chains of three or more overlooks are tried too, joining and leaving where it's
+   worth it for the trip. If a parkway's few exits force a loop, it tries again from further inside.
    A round trip that comes home the way it went is re-planned with the way out ruled out for the return.
    Routes that double back for over 10% of the drive win only if there is nothing else.
-3. For the best few, look up the road class of every stretch (Valhalla `trace_attributes`) and
+3. For the best few, look up the road class of every stretch (Valhalla `trace_attributes`; BRouter sends it with the route) and
    measure greenery from OpenStreetMap land cover along the route.
-4. Score: + designated byways, + overlooks beside the road, + green km, + country/minor road km, + some for state roads and winding roads;
+4. Score: + km on scenic byways, + overlooks beside the road, + green km, + country/minor road km, + some
+   for state roads and winding roads;
    − highway km (heavily on *Scenic*), − road driven twice, − loops that come back
    to the same spot on the way to somewhere else, − extra minutes. Pick the best that
    fits your time. If land-cover data arrives late, re-score and switch ("Switched to a greener route").
@@ -174,13 +181,14 @@ Shortcut: press `/` to jump to the destination box.
    With out-and-backs allowed, a stop needing over 1 km of it is only swapped out if a
    comparable plan avoids it.
 
-The route appears after at most ~8 s of waiting for land-cover data; if the data arrives later,
+Planning a drive takes about 15-20 seconds, mostly because the free routing server allows about one request
+a second. With stops, the route waits at most ~8 s for land-cover data; if the data arrives later,
 the legs are re-picked in place ("Switched to greener roads").
 
 ## Tests
 
 Start the app with the launcher, then open <http://localhost:8765/tests/>. The page checks the route
-scoring, the Google Maps points and stop ordering against sample routes. It needs no internet and
+scoring, scenic byways, the backup router, the Google Maps points and stop ordering against sample routes. It needs no internet and
 makes no requests to the map servers.
 
 ## Files
@@ -191,9 +199,9 @@ makes no requests to the map servers.
 | `styles.css` | All styling (desktop panel + mobile bottom sheet) |
 | `manifest.webmanifest`, `icons/` | Home-screen app name, colours and icons |
 | `sw.js` | Service worker: caches the app's own files so it opens offline |
-| `roads.js` | Pure logic: road scoring (green/water land cover, winding, backtracking), leg choice |
+| `roads.js` | Pure logic: road scoring (green/water land cover, winding, backtracking), scenic byways, overlooks, leg choice |
 | `planner.js` | Pure logic: categories & scoring, candidate filtering, stop selection, sunrise/sunset, direction wording. No network or DOM. |
-| `services.js` | Network: Photon search, OSRM routing/table, with timeouts |
+| `services.js` | Network: search, routing (OSRM, Valhalla, the backup), Wikipedia and Wikidata, with timeouts |
 | `brouter.js` | Requests to and replies from the backup router (pure functions) |
 | `tiles.js` | Map data: decodes OpenFreeMap vector tiles into parks, land cover and scenic stops |
 | `drives.js` | Pure logic: packs a planned trip for storage and back |
@@ -208,7 +216,7 @@ makes no requests to the map servers.
 - Search: [Photon](https://photon.komoot.io) as you type, and [Nominatim](https://nominatim.openstreetmap.org)
   for exact addresses (on Enter only, per its usage policy)
 - Routing: [routing.openstreetmap.de](https://routing.openstreetmap.de) (OSRM, fastest roads and travel-time tables)
-  and [valhalla1.openstreetmap.de](https://valhalla1.openstreetmap.de) (Valhalla, quiet roads; rate-limited to ~1 request/s)
+  and [Valhalla](https://valhalla.github.io/valhalla/) (quiet roads, at `valhalla1.openstreetmap.de`; rate-limited to ~1 request/s)
 - Backup routing: [brouter.de](https://brouter.de) (BRouter), used for a few minutes at a time when Valhalla doesn't
   answer. Same kinds of drives, but its directions have no road names and avoiding gravel is best effort. Car times are
   estimated from road types, because BRouter's own ran long on winding roads
